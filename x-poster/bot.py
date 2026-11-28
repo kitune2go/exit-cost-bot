@@ -111,15 +111,23 @@ def build_news_post(news: dict) -> tuple[str, str]:
 def send_to_x(text: str) -> str:
     from requests_oauthlib import OAuth1Session
 
+    missing = [k for k in ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_SECRET")
+               if not os.environ.get(k, "").strip()]
+    if missing:
+        print(f"::error title=Secrets::未登録または空のシークレット: {', '.join(missing)}")
+        sys.exit(1)
+
     session = OAuth1Session(
-        os.environ["X_API_KEY"],
-        client_secret=os.environ["X_API_SECRET"],
-        resource_owner_key=os.environ["X_ACCESS_TOKEN"],
-        resource_owner_secret=os.environ["X_ACCESS_SECRET"],
+        os.environ["X_API_KEY"].strip(),
+        client_secret=os.environ["X_API_SECRET"].strip(),
+        resource_owner_key=os.environ["X_ACCESS_TOKEN"].strip(),
+        resource_owner_secret=os.environ["X_ACCESS_SECRET"].strip(),
     )
     r = session.post("https://api.x.com/2/tweets", json={"text": text}, timeout=30)
     if r.status_code >= 300:
-        sys.exit(f"X への投稿に失敗: {r.status_code} {r.text}")
+        msg = f"X への投稿に失敗: {r.status_code} {r.text}".replace("\n", " ")
+        print(f"::error title=X API::{msg}")  # Actions の画面と注釈に表示
+        sys.exit(1)
     return r.json()["data"]["id"]
 
 
