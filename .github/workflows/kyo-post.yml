@@ -1,0 +1,53 @@
+name: kyo-daily-post
+
+on:
+  schedule:
+    - cron: "17 3 * * *"    # 毎日 12:17（日本時間）。片道会計bot（20:43）とは時間をずらしてある
+  workflow_dispatch:         # 手動で今すぐ1回動かすボタン
+    inputs:
+      mode:
+        description: "post＝投稿する / dry＝投稿せずに内容だけ表示する"
+        type: choice
+        options: [post, dry]
+        default: dry
+
+permissions:
+  contents: write            # 投稿済みの記録（state/kyo.json）を保存するため
+  models: read               # GitHub Models を GITHUB_TOKEN で呼ぶため
+
+concurrency:
+  group: x-poster-state      # 記録の保存がぶつからないように
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: x-poster
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests-oauthlib
+      - name: Post
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}   # 登録したときだけ Gemini に切り替わる
+          X_API_KEY: ${{ secrets.X_API_KEY }}
+          X_API_SECRET: ${{ secrets.X_API_SECRET }}
+          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
+          X_ACCESS_SECRET: ${{ secrets.X_ACCESS_SECRET }}
+          DRY_RUN: ${{ inputs.mode == 'dry' && '1' || '0' }}
+        run: python kyo.py
+      - name: Save state
+        run: |
+          git config user.name "x-poster"
+          git config user.email "x-poster@users.noreply.github.com"
+          git add state/kyo.json 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "x-poster: 京言葉コメ欄の投稿記録を更新"
+            git pull --rebase
+            git push
+          fi

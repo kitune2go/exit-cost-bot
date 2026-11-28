@@ -1,0 +1,217 @@
+"""京言葉コメ欄bot — 1日1回、今日のニュースに京都の各時代の人が京言葉で一言ずつ付けて X に投稿する。
+
+・ニュースは Google ニュースの RSS（主要ニュース）から、未投稿の1件を選ぶ
+  （事件・事故・災害・政治の話題は避ける）
+・コメントは AI が書く。既定は GitHub Models（Actions の GITHUB_TOKEN で動き、キー不要）
+  GEMINI_API_KEY を登録すれば Gemini API に切り替わる
+・人物はすべて架空。投稿の見出しに「AI」と明記する
+・X のキーが無いとき、または DRY_RUN=1 のときは投稿せず内容を表示するだけ（試運転）
+
+片道会計bot（bot.py）とは独立していて、記録も state/kyo.json に分けてある。
+"""
+import json
+import os
+import random
+import re
+import sys
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
+
+from bot import MAX_WEIGHT, post_weight, send_to_x, weight
+
+BASE = Path(__file__).resolve().parent
+STATE = BASE / "state" / "kyo.json"
+
+RSS = "https://news.google.com/rss?hl=ja&gl=JP&ceid=JP:ja"
+
+# 被害者が出る話題・政治の話題は、架空の人物に茶化させない
+NG_WORDS = [
+    "死", "殺", "遺体", "事故", "事件", "逮捕", "容疑", "被害", "負傷", "重体", "けが",
+    "火災", "地震", "津波", "震災", "豪雨", "災害", "戦争", "攻撃", "空爆", "虐待",
+    "自殺", "いじめ", "性的", "わいせつ", "誘拐", "行方不明", "テロ", "裁判", "判決",
+    "首相", "大臣", "議員", "選挙", "政党", "自民", "立憲", "維新", "公明", "共産", "国民民主",
+    "れいわ", "参政", "大統領", "政権",
+]
+
+PERSONAS = [
+    {"id": "heian", "name": "宰相の君", "era": "平安",
+     "style": "平安の宮廷女房の雅な言葉。〜はべり、〜けり、をかし、あはれ、いと"},
+    {"id": "muro", "name": "柳酒屋の亭主", "era": "室町",
+     "style": "室町の京の町衆の口語。〜ぢゃ、〜でおりやる、なう"},
+    {"id": "edo", "name": "呉服屋の隠居", "era": "江戸",
+     "style": "江戸期の京の商家言葉。〜どす、〜おす、〜しはる、さかい。勘定高く遠回しに皮肉る"},
+    {"id": "baku", "name": "祇園の小菊", "era": "幕末",
+     "style": "幕末の祇園の花街言葉。〜どすえ、おおきに、かなんわ、〜しとくれやす"},
+    {"id": "meiji", "name": "西陣の織り職人", "era": "明治",
+     "style": "明治の西陣の職人言葉。〜や、〜しよる、ほな、あかん、えらいこっちゃ"},
+    {"id": "showa", "name": "錦のおばあちゃん", "era": "昭和",
+     "style": "昭和の京都の年配女性。〜え、〜はる、はんなり、よろしおすな。やわらかく刺す"},
+    {"id": "heisei", "name": "百万遍の下宿生", "era": "平成",
+     "style": "平成の京都の学生。京都弁まじりの若者言葉、〜やん、知らんけど。理屈っぽく脱線する"},
+]
+
+
+def load_state() -> dict:
+    if STATE.exists():
+        return json.loads(STATE.read_text(encoding="utf-8"))
+    return {"posted_links": [], "history": []}
+
+
+def save_state(state: dict) -> None:
+    state["posted_links"] = state["posted_links"][-300:]
+    state["history"] = state["history"][-100:]
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def fetch_news(seen: set[str]) -> dict | None:
+    req = urllib.request.Request(RSS, headers={"User-Agent": "kyo-bot/1.0"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        root = ET.fromstring(r.read())
+    for item in root.iter("item"):
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        if not title or not link or link in seen:
+            continue
+        if any(w in title for w in NG_WORDS):
+            continue
+        # 末尾の「 - 媒体名」を分ける
+        head, _, source = title.rpartition(" - ")
+        return {"title": head or title, "source": source if head else "", "link": link}
+    return None
+
+
+def ask_model(prompt: str) -> str:
+    """OpenAI 互換のチャットAPIを呼ぶ。GEMINI_API_KEY があれば Gemini、無ければ GitHub Models。"""
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        key = os.environ["GEMINI_API_KEY"].strip()
+        model = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
+    else:
+        url = "https://models.github.ai/inference/chat/completions"
+        key = os.environ.get("GITHUB_TOKEN", "").strip()
+        model = os.environ.get("KYO_MODEL", "openai/gpt-4.1-mini")
+        if not key:
+            sys.exit("::error title=AI::GITHUB_TOKEN がありません（ワークフローに models: read の権限が要ります）")
+    body = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.9,
+    }).encode("utf-8")
+    req = urllib.request.Request(url, data=body, method="POST", headers={
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {key}",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        msg = e.read().decode("utf-8", "replace").replace("\n", " ")[:300]
+        sys.exit(f"::error title=AI::{model} の呼び出しに失敗: {e.code} {msg}")
+    return data["choices"][0]["message"]["content"]
+
+
+def clean(s: str) -> str:
+    """改行・URL・メンション・ハッシュタグを取り除く（勝手に人を呼んだりリンクを貼ったりしない）"""
+    s = re.sub(r"https?://\S+", "", str(s))
+    s = s.replace("@", "＠").replace("#", "＃")
+    s = re.sub(r"\s+", " ", s).strip().strip("「」『』\"")
+    return s
+
+
+def make_comments(news: dict, people: list[dict]) -> list[str]:
+    cast = "\n".join(f"- id:{p['id']} / {p['name']}（{p['era']}）: {p['style']}" for p in people)
+    prompt = f"""現代日本のニュースに、京都の各時代の人がコメント欄で一言ずつ書き込みます。
+
+ニュースの見出し: {news['title']}
+
+書き込む人（全員架空の人物）:
+{cast}
+
+ルール:
+- 一人一言、京言葉で20〜32字。その時代の知識の範囲で受け止め、知らない物は誤解したり自分の時代の物に置き換えたりしてよい
+- 二人目は一人目に返す形にして、軽く言い合う
+- 見出しに無いことを事実として付け足さない
+- 実在の個人・企業・団体をけなさない。差別や性的な話はしない。皮肉と茶化しは可
+- 実在の歴史上の人物を名乗らない
+
+出力はJSONのみ: {{"comments":[{{"p":"人物id","kyo":"京言葉の一言"}}]}}"""
+    text = ask_model(prompt)
+    m = re.search(r"\{[\s\S]*\}", text)
+    if not m:
+        sys.exit(f"::error title=AI::形式が読めませんでした: {text[:200]}")
+    data = json.loads(m.group(0))
+    by_id = {p["id"]: p for p in people}
+    lines = []
+    for c in data.get("comments", [])[:len(people)]:
+        p = by_id.get(c.get("p")) or people[len(lines) % len(people)]
+        kyo = clean(c.get("kyo", ""))
+        if kyo:
+            lines.append(f"{p['name']}（{p['era']}）「{kyo}」")
+    if len(lines) < 2:
+        sys.exit("::error title=AI::コメントが2件そろいませんでした")
+    return lines
+
+
+def with_link() -> bool:
+    # リンク付きの投稿は X API の料金が高いので、既定はリンクなし（媒体名だけ添える）
+    return os.environ.get("KYO_WITH_LINK") == "1"
+
+
+def build_post(news: dict, lines: list[str]) -> str:
+    title = news["title"]
+    head = "【京言葉コメ欄・AI】"
+    tail = news["link"] if with_link() else (f"（出典：{news['source']}）" if news["source"] else "")
+
+    def compose(t, ls):
+        return "\n".join([head + t, *ls] + ([tail] if tail else []))
+
+    def w(text):  # URL は 23 として数える
+        return post_weight(text.replace("\n" + news["link"], ""), news["link"] if with_link() else None)
+
+    text = compose(title, lines)
+    while w(text) > MAX_WEIGHT and len(title) > 12:
+        title = title[:-2]
+        text = compose(title + "…", lines)
+    # それでも長ければ、長いほうのコメントを詰める
+    while w(text) > MAX_WEIGHT:
+        i = max(range(len(lines)), key=lambda k: weight(lines[k]))
+        if weight(lines[i]) < 30:
+            break
+        lines[i] = lines[i][:-3] + "…」"
+        text = compose(title + ("…" if title != news["title"] else ""), lines)
+    return text
+
+
+def main() -> None:
+    state = load_state()
+    news = fetch_news(set(state["posted_links"]))
+    if not news:
+        print("投稿できるニュースがありません。今日は休みます。")
+        return
+    people = random.sample(PERSONAS, 2)
+    lines = make_comments(news, people)
+    text = build_post(news, lines)
+    w = post_weight(text.replace("\n" + news["link"], ""), news["link"] if with_link() else None)
+    print(f"--- 今日の京言葉コメ欄（重み {w}/{MAX_WEIGHT}）---")
+    print(text)
+    if w > MAX_WEIGHT:
+        sys.exit("::error title=Length::長すぎて投稿できません")
+
+    if os.environ.get("DRY_RUN") == "1" or not os.environ.get("X_API_KEY"):
+        print("--- 試運転のため投稿していません ---")
+        return
+
+    tweet_id = send_to_x(text)
+    print(f"投稿しました: https://x.com/i/web/status/{tweet_id}")
+    state["posted_links"].append(news["link"])
+    state["history"].append({"at": datetime.now(timezone.utc).isoformat(),
+                             "id": tweet_id, "people": [p["id"] for p in people]})
+    save_state(state)
+
+
+if __name__ == "__main__":
+    main()
