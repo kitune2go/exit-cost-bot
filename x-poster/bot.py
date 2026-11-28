@@ -124,6 +124,16 @@ def send_to_x(text: str) -> str:
         resource_owner_secret=os.environ["X_ACCESS_SECRET"].strip(),
     )
     r = session.post("https://api.x.com/2/tweets", json={"text": text}, timeout=30)
+    if r.status_code == 401:
+        # 秘密の中身は出さず、長さと形だけを表示して貼り間違いを見分ける
+        def shape(k):
+            v = os.environ.get(k, "").strip()
+            head = v.split("-", 1)[0]
+            return (f"{k}: {len(v)}文字"
+                    + (f"・先頭が数字{len(head)}桁＋ハイフン" if "-" in v and head.isdigit() else "・ハイフン区切りなし")
+                    + ("・空白を含む" if any(c.isspace() for c in v) else ""))
+        info = " / ".join(shape(k) for k in ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_SECRET"))
+        print(f"::error title=Key shapes::{info}")
     if r.status_code >= 300:
         msg = f"X への投稿に失敗: {r.status_code} {r.text}".replace("\n", " ")
         print(f"::error title=X API::{msg}")  # Actions の画面と注釈に表示
