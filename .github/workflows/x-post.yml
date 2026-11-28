@@ -1,0 +1,44 @@
+name: x-daily-post
+
+on:
+  schedule:
+    - cron: "43 11 * * *"   # 毎日 20:43（日本時間）
+  workflow_dispatch: {}      # 手動で今すぐ1回動かすボタン
+
+permissions:
+  contents: write            # 投稿済みの記録（state.json）を保存するため
+
+concurrency:
+  group: x-daily-post
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: x-poster
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests-oauthlib
+      - name: Post
+        env:
+          X_API_KEY: ${{ secrets.X_API_KEY }}
+          X_API_SECRET: ${{ secrets.X_API_SECRET }}
+          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
+          X_ACCESS_SECRET: ${{ secrets.X_ACCESS_SECRET }}
+          BOT_MODE: mixed
+        run: python bot.py
+      - name: Save state
+        run: |
+          git config user.name "x-poster"
+          git config user.email "x-poster@users.noreply.github.com"
+          git add state/state.json 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "x-poster: 投稿記録を更新"
+            git pull --rebase
+            git push
+          fi
