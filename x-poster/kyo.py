@@ -107,10 +107,15 @@ def ask_model(prompt: str) -> str:
     })
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
-            data = json.loads(r.read())
+            raw, code, ctype = r.read(), r.status, r.headers.get("Content-Type", "")
     except urllib.error.HTTPError as e:
         msg = e.read().decode("utf-8", "replace").replace("\n", " ")[:300]
         sys.exit(f"::error title=AI::{model} の呼び出しに失敗: {e.code} {msg}")
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        head = raw.decode("utf-8", "replace").replace("\n", " ")[:300]
+        sys.exit(f"::error title=AI::{model} の応答がJSONではありません: HTTP {code} {ctype} 本文={head!r}")
     return data["choices"][0]["message"]["content"]
 
 
