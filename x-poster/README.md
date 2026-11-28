@@ -24,6 +24,17 @@ EXIT COST 本体（Webアプリ）とは独立した、X への1日1回の自動
 - 時刻：`.github/workflows/x-post.yml` の `cron`（日本時間−9時間）
 - 警句だけ／ニュースだけ：同ファイルの `BOT_MODE` を `aphorism` / `news` に
 
+## 京言葉コメ欄（もう一つの投稿）
+`kyo.py` と `.github/workflows/kyo-post.yml` は、上の投稿とは別に動く2本目の bot です。毎日 12:17（日本時間）に、Google ニュースの主要ニュースから1件選び、京都の各時代の架空の人物2人（平安の女房、幕末の祇園の芸妓など7人から無作為）が京言葉で一言ずつ付けて投稿します。
+
+- **AI**：既定は GitHub Models（ワークフローの `models: read` 権限で動くので、キー登録は不要・無料枠内）。Secrets に `GEMINI_API_KEY` を登録すると Gemini API に切り替わります。
+- **避ける話題**：事件・事故・災害・政治の見出しは選びません（`kyo.py` の `NG_WORDS`）。
+- **表示**：見出しに「AI」と入れ、人物はすべて架空です。
+- **試運転**：Actions → `kyo-daily-post` → Run workflow。mode の既定は `dry`（投稿せず内容だけ表示）。よければ `post` で本番。
+- **記録**：投稿済みのニュースは `state/kyo.json`（片道会計bot の記録とは別）。
+- **リンク**：既定はリンクなしで媒体名だけ添えます（X API の料金がリンク付きだと約13倍になるため）。記事リンクも付けたいときはワークフローの env に `KYO_WITH_LINK: "1"` を足してください。
+- 費用の目安：リンクなし1件 約0.015ドル、リンク付き 約0.20ドル（X API）。AI は無料枠内。
+
 ## 認証診断（投稿しない）
 Actions → `x-daily-post` → Run workflow で **mode を `diagnose`** にして実行すると、投稿せずに次の2つを検査し、結果を実行画面の Summary に表で出します。
 - `GET /2/users/me`：ユーザー認証そのものが通るか
