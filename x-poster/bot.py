@@ -57,6 +57,7 @@ def load_state() -> dict:
 def save_state(state: dict) -> None:
     state["posted_links"] = state["posted_links"][-300:]
     state["history"] = state["history"][-100:]
+    STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
