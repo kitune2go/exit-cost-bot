@@ -3,7 +3,13 @@ name: x-daily-post
 on:
   schedule:
     - cron: "43 11 * * *"   # 毎日 20:43（日本時間）
-  workflow_dispatch: {}      # 手動で今すぐ1回動かすボタン
+  workflow_dispatch:         # 手動で今すぐ1回動かすボタン
+    inputs:
+      mode:
+        description: "post＝投稿する / diagnose＝投稿せずに認証だけ診断する"
+        type: choice
+        options: [post, diagnose]
+        default: post
 
 permissions:
   contents: write            # 投稿済みの記録（state.json）を保存するため
@@ -30,7 +36,7 @@ jobs:
           X_API_SECRET: ${{ secrets.X_API_SECRET }}
           X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
           X_ACCESS_SECRET: ${{ secrets.X_ACCESS_SECRET }}
-          BOT_MODE: mixed
+          BOT_MODE: ${{ inputs.mode == 'diagnose' && 'diagnose' || 'mixed' }}
         run: python bot.py
       - name: Save state
         run: |

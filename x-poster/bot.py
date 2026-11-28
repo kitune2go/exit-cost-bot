@@ -108,7 +108,7 @@ def build_news_post(news: dict) -> tuple[str, str]:
     return body, news["link"]
 
 
-def send_to_x(text: str) -> str:
+def _oauth_session():
     from requests_oauthlib import OAuth1Session
 
     missing = [k for k in ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_SECRET")
@@ -116,13 +116,66 @@ def send_to_x(text: str) -> str:
     if missing:
         print(f"::error title=Secrets::未登録または空のシークレット: {', '.join(missing)}")
         sys.exit(1)
-
-    session = OAuth1Session(
+    return OAuth1Session(
         os.environ["X_API_KEY"].strip(),
         client_secret=os.environ["X_API_SECRET"].strip(),
         resource_owner_key=os.environ["X_ACCESS_TOKEN"].strip(),
         resource_owner_secret=os.environ["X_ACCESS_SECRET"].strip(),
     )
+
+
+def diagnose() -> None:
+    """投稿を伴わない認証診断。結果は Actions の注釈と Summary に出す（秘密の中身は出さない）。
+
+    1) GET /2/users/me                 … ユーザー認証そのものが通るか
+    2) POST /2/tweets（本文を空にする） … 投稿エンドポイントで認証が通るか
+       認証が通れば本文の検証で 400 になり、投稿はされない。認証で弾かれれば 401/403。
+    """
+    session = _oauth_session()
+    checks = [
+        ("GET /2/users/me", lambda: session.get("https://api.x.com/2/users/me", timeout=30)),
+        ("POST /2/tweets（空本文・投稿されない）",
+         lambda: session.post("https://api.x.com/2/tweets", json={"text": ""}, timeout=30)),
+    ]
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    rows, results = [], {}
+    for name, call in checks:
+        try:
+            r = call()
+            code = r.status_code
+            body = r.text.replace("\n", " ")[:300]
+            tx = r.headers.get("x-transaction-id", "-")
+        except Exception as e:
+            code, body, tx = "通信失敗", str(e)[:300], "-"
+        results[name] = code
+        rows.append((name, code, tx, body))
+        level = "notice" if isinstance(code, int) and code < 300 or code == 400 else "error"
+        print(f"::{level} title={name}::status={code} x-transaction-id={tx} body={body}")
+
+    me, post = results["GET /2/users/me"], results["POST /2/tweets（空本文・投稿されない）"]
+    if me == 200 and post == 400:
+        verdict = "認証は正常。投稿できない原因は認証以外（本文・課金・制限など）。"
+    elif me == 200 and post in (401, 403):
+        verdict = "ユーザー認証は通るが、投稿エンドポイントだけ拒否。X側の投稿権限／アプリ登録（enrollment）の問題が濃厚。"
+    elif me in (401, 403) and post in (401, 403):
+        verdict = "読み取りも投稿も認証で拒否。キーが正しい場合、X側のアプリ登録（enrollment）の問題が濃厚。"
+    else:
+        verdict = "想定外の組み合わせ。下の表をそのままX側に提示してください。"
+    print(f"::notice title=判定::{verdict}")
+
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    lines = [f"## X API 認証診断（{now}）", "", f"**判定：** {verdict}", "",
+             "| 検査 | HTTP | x-transaction-id | 応答本文 |", "|---|---|---|---|"]
+    lines += [f"| {n} | {c} | `{t}` | {b.replace('|', '/')} |" for n, c, t, b in rows]
+    text = "\n".join(lines) + "\n"
+    print(text)
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(text)
+
+
+def send_to_x(text: str) -> str:
+    session = _oauth_session()
     r = session.post("https://api.x.com/2/tweets", json={"text": text}, timeout=30)
     if r.status_code == 401:
         # 秘密の中身は出さず、長さと形だけを表示して貼り間違いを見分ける
@@ -144,7 +197,10 @@ def send_to_x(text: str) -> str:
 def main() -> None:
     state = load_state()
     posts = load_posts()
-    mode = os.environ.get("BOT_MODE", "mixed")  # mixed / aphorism / news
+    mode = os.environ.get("BOT_MODE", "mixed")  # mixed / aphorism / news / diagnose
+    if mode == "diagnose":
+        diagnose()
+        return
 
     news = None
     if mode in ("mixed", "news"):

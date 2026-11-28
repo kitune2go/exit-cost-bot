@@ -23,3 +23,10 @@ EXIT COST 本体（Webアプリ）とは独立した、X への1日1回の自動
 - 警句：`posts.txt`（1行1投稿、全角140字まで）
 - 時刻：`.github/workflows/x-post.yml` の `cron`（日本時間−9時間）
 - 警句だけ／ニュースだけ：同ファイルの `BOT_MODE` を `aphorism` / `news` に
+
+## 認証診断（投稿しない）
+Actions → `x-daily-post` → Run workflow で **mode を `diagnose`** にして実行すると、投稿せずに次の2つを検査し、結果を実行画面の Summary に表で出します。
+- `GET /2/users/me`：ユーザー認証そのものが通るか
+- `POST /2/tweets`（空本文）：投稿エンドポイントで認証が通るか（通れば 400 で弾かれ、投稿はされない）
+
+表には X の `x-transaction-id` も載るので、X への問い合わせにそのまま添付できます。
