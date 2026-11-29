@@ -16,6 +16,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -27,8 +28,9 @@ BASE = Path(__file__).resolve().parent
 STATE = BASE / "state" / "kyo.json"
 
 # 政治・事件・災害を避けるため、主要ニュースではなく軽めの分野だけから拾う
-TOPICS = ["TECHNOLOGY", "ENTERTAINMENT", "SPORTS", "SCIENCE"]
-RSS = "https://news.google.com/rss/headlines/section/topic/{}?hl=ja&gl=JP&ceid=JP:ja"
+TOPICS = ["新製品 発表", "テクノロジー 新サービス", "アニメ 映画 公開", "スポーツ 優勝",
+          "科学 研究 発見", "グルメ 新商品", "宇宙 探査", "ゲーム 発売"]
+RSS = "https://news.google.com/rss/search?q={}&hl=ja&gl=JP&ceid=JP:ja"
 
 # 被害者が出る話題・政治の話題は、架空の人物に茶化させない
 NG_WORDS = [
@@ -86,7 +88,8 @@ def fetch_news(seen: set[str], limit: int = 6) -> list[dict]:
     out = []
     for t in topics:
         try:
-            req = urllib.request.Request(RSS.format(t), headers={"User-Agent": "kyo-bot/1.0"})
+            url = RSS.format(urllib.parse.quote(t + " when:1d"))
+            req = urllib.request.Request(url, headers={"User-Agent": "kyo-bot/1.0"})
             with urllib.request.urlopen(req, timeout=20) as r:
                 root = ET.fromstring(r.read())
         except Exception as e:
