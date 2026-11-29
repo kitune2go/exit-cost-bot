@@ -214,11 +214,113 @@ def build_post(news: dict, lines: list[str]) -> str:
     return text
 
 
+THREAD_SIZE = 3  # スレッドで返信する人数
+
+
+def make_thread(news: dict, people: list[dict]) -> list[tuple[dict, str]]:
+    """一度のAI呼び出しで、スレッドに並べる全員分の書き込みを作る。"""
+    cast = "\n".join(f"- id:{p['id']} / {p['name']}（{p['era']}）: {p['style']}" for p in people)
+    order = " → ".join(p["id"] for p in people)
+    prompt = f"""現代日本のニュースに、京都の各時代の人がスレッドで順に書き込みます。
+
+ニュースの見出し: {news['title']}
+
+書き込む人（全員架空の人物。この順で一人一回）: {order}
+{cast}
+
+ルール:
+- 一人一書き込み、京言葉で30〜70字。その時代の知識の範囲で受け止め、知らない物は誤解したり自分の時代の物に置き換えたりしてよい
+- 二人目以降は直前の書き込みに返す形にして、言い合い・相づち・脱線を混ぜる。最後の人は軽くオチをつける
+- 見出しに無いことを事実として付け足さない
+- 実在の個人・企業・団体をけなさない。差別や性的な話はしない。皮肉と茶化しは可
+- 実在の歴史上の人物を名乗らない
+
+出力はJSONのみ: {{"comments":[{{"p":"人物id","kyo":"京言葉の書き込み"}}]}}"""
+    m = re.search(r"\{[\s\S]*\}", ask_model(prompt))
+    if not m:
+        sys.exit("::error title=AI::形式が読めませんでした")
+    by_id = {p["id"]: p for p in people}
+    out = []
+    for c in json.loads(m.group(0)).get("comments", [])[:len(people)]:
+        p = by_id.get(c.get("p")) or people[len(out) % len(people)]
+        kyo = clean(c.get("kyo", ""))
+        if kyo:
+            out.append((p, kyo))
+    if len(out) < 2:
+        sys.exit("::error title=AI::書き込みが2件そろいませんでした")
+    return out
+
+
+def build_parent(news: dict) -> str:
+    title = news["title"]
+    lines = [f"【京言葉コメ欄】{title}"]
+    if with_link():
+        lines.append(news["link"])
+    elif news["source"]:
+        lines.append(f"（出典：{news['source']}）")
+    lines.append("▼返信欄で、京都の各時代の人（AIが書く架空の人物）が語ります")
+    return "\n".join(lines)
+
+
+def build_reply(p: dict, kyo: str) -> str:
+    text = f"{p['era']}・{p['name']}（AIの架空人物）\n{kyo}"
+    while weight(text) > MAX_WEIGHT:
+        kyo = kyo[:-2]
+        text = f"{p['era']}・{p['name']}（AIの架空人物）\n{kyo}…"
+    return text
+
+
+def post_to_x(text: str, reply_to: str | None = None) -> str:
+    from bot import _oauth_session
+
+    payload = {"text": text}
+    if reply_to:
+        payload["reply"] = {"in_reply_to_tweet_id": reply_to}
+    r = _oauth_session().post("https://api.x.com/2/tweets", json=payload, timeout=30)
+    if r.status_code >= 300:
+        msg = f"X への投稿に失敗: {r.status_code} {r.text}".replace("\n", " ")
+        print(f"::error title=X API::{msg}")
+        raise RuntimeError(msg)
+    return r.json()["data"]["id"]
+
+
+def main_thread(state: dict, news: dict) -> None:
+    people = random.sample(PERSONAS, THREAD_SIZE)
+    people.sort(key=lambda p: [q["id"] for q in PERSONAS].index(p["id"]))  # 古い時代から順に
+    replies = [build_reply(p, kyo) for p, kyo in make_thread(news, people)]
+    parent = build_parent(news)
+    print(f"--- 今日の京言葉コメ欄（スレッド・{1 + len(replies)}件）---")
+    print(parent)
+    for r in replies:
+        print("  └ " + r.replace("\n", "\n    "))
+
+    if os.environ.get("DRY_RUN") == "1" or not os.environ.get("X_API_KEY"):
+        print("--- 試運転のため投稿していません ---")
+        return
+
+    ids = [post_to_x(parent)]
+    print(f"親投稿: https://x.com/i/web/status/{ids[0]}")
+    state["posted_links"].append(news["link"])  # 親が出た時点で、同じニュースは二度と使わない
+    try:
+        for r in replies:
+            ids.append(post_to_x(r, reply_to=ids[-1]))
+            time.sleep(3)
+    except RuntimeError:
+        print(f"::warning title=Thread::返信が途中で止まりました（{len(ids) - 1}/{len(replies)}件）")
+    state["history"].append({"at": datetime.now(timezone.utc).isoformat(), "ids": ids,
+                             "people": [p["id"] for p in people]})
+    save_state(state)
+    print(f"スレッドを投稿しました: {len(ids)}件")
+
+
 def main() -> None:
     state = load_state()
     news = fetch_news(set(state["posted_links"]))
     if not news:
         print("投稿できるニュースがありません。今日は休みます。")
+        return
+    if os.environ.get("KYO_THREAD", "1") == "1":
+        main_thread(state, news)
         return
     people = random.sample(PERSONAS, 2)
     lines = make_comments(news, people)
