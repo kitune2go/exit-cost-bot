@@ -27,7 +27,7 @@ EXIT COST 本体（Webアプリ）とは独立した、X への1日1回の自動
 ## 京言葉コメ欄（もう一つの投稿）
 `kyo.py` と `.github/workflows/kyo-post.yml` は、上の投稿とは別に動く2本目の bot です。毎日 12:17（日本時間）に、Google ニュースの主要ニュースから1件選び、京都の各時代の架空の人物2人（平安の女房、幕末の祇園の芸妓など7人から無作為）が京言葉で一言ずつ付けて投稿します。
 
-- **AI**：既定は GitHub Models（ワークフローの `models: read` 権限で動くので、キー登録は不要・無料枠内）。Secrets に `GEMINI_API_KEY` を登録すると Gemini API に切り替わります。
+- **AI**：Gemini API の無料枠（Secrets の `GEMINI_API_KEY`）。混雑で断られたときは待って再試行し、それでもダメなら軽いモデル（flash-lite）に切り替えます。キーが無いと GitHub Models を試しますが、2026-11時点では応答が返らず使えませんでした。
 - **避ける話題**：事件・事故・災害・政治の見出しは選びません（`kyo.py` の `NG_WORDS`）。
 - **表示**：見出しに「AI」と入れ、人物はすべて架空です。
 - **試運転**：Actions → `kyo-daily-post` → Run workflow。mode の既定は `dry`（投稿せず内容だけ表示）。よければ `post` で本番。
