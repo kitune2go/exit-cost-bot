@@ -39,6 +39,9 @@ NG_WORDS = [
     # 暮らしに直結する制度・身体の話題も、架空の人物には茶化させない
     "給付", "増税", "減税", "税", "年金", "医療", "介護", "保険料", "生活保護", "少子化", "出産",
     "妊娠", "子育て", "不妊", "障害", "病気", "がん", "感染", "移民", "外国人", "難民",
+    # 危険を知らせる気象・防災の話題
+    "警報", "注意報", "警戒", "避難", "竜巻", "落雷", "雷", "大雨", "大雪", "台風", "暴風", "噴火",
+    "土砂", "氾濫", "洪水", "熱中症", "猛暑", "停電", "断水", "注意",
 ]
 
 PERSONAS = [
@@ -256,14 +259,24 @@ def make_thread(news: dict, people: list[dict]) -> list[tuple[dict, str]]:
 
 
 def build_parent(news: dict) -> str:
+    def compose(title):
+        lines = [f"【京言葉コメ欄】{title}"]
+        if with_link():
+            lines.append(news["link"])
+        elif news["source"]:
+            lines.append(f"（出典：{news['source']}）")
+        lines.append("▼返信欄で、京都の各時代の人（AIが書く架空の人物）が語ります。コメントはフィクションです")
+        return "\n".join(lines)
+
+    def w(text):
+        return post_weight(text.replace("\n" + news["link"], ""), news["link"] if with_link() else None)
+
     title = news["title"]
-    lines = [f"【京言葉コメ欄】{title}"]
-    if with_link():
-        lines.append(news["link"])
-    elif news["source"]:
-        lines.append(f"（出典：{news['source']}）")
-    lines.append("▼返信欄で、京都の各時代の人（AIが書く架空の人物）が語ります。コメントはフィクションです")
-    return "\n".join(lines)
+    text = compose(title)
+    while w(text) > MAX_WEIGHT and len(title) > 12:
+        title = title[:-2]
+        text = compose(title + "…")
+    return text
 
 
 def build_reply(p: dict, kyo: str) -> str:
