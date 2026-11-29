@@ -105,6 +105,7 @@ def fetch_news(seen: set[str], limit: int = 6) -> list[dict]:
             source = source if head != title else ""
             if source:
                 head = re.sub(r"\s*[：:｜|]\s*" + re.escape(source) + r"\s*$", "", head)
+            head = re.sub(r"^\s*[＜<【\[（(]\s*(画像|写真|動画)\s*\d+\s*/\s*\d+\s*[＞>】\]）)]\s*", "", head)
             head = re.sub(r"\s*[（(]\s*(画像|写真|動画)\s*\d+\s*/\s*\d+\s*[)）]\s*$", "", head)
             head = re.sub(r"\s*[:：]\s*(地域ニュース|ニュース)\s*$", "", head)
             out.append({"title": head, "source": source, "link": link})
@@ -264,6 +265,7 @@ def make_thread(news: dict, people: list[dict]) -> list[tuple[dict, str]]:
 政治・行政・外交・軍事／事件・事故・裁判／災害・気象の注意喚起／死亡・病気・けが／被害者や遺族のいる話／特定の個人の不祥事や私生活／差別や宗教の対立
 
 あわせて、江戸期の京の瓦版売り（読売）が通りで呼ばわる口上として、見出しを京言葉で言い換えた一文を作る（25〜45字、見出しの事実を変えない・足さない）。
+口上は必ず京言葉（〜どす、〜おす、〜どすえ、〜しはる、さあさ…おくれやす、など）。「ござる」「御座る」「でやんす」「べらんめえ」など江戸や武士の言葉は使わない。
 
 出力はJSONのみ: {{"head":"瓦版売りの口上","comments":[{{"p":"人物id","kyo":"京言葉の書き込み"}}]}}"""
     m = re.search(r"\{[\s\S]*\}", ask_model(prompt))
@@ -275,6 +277,8 @@ def make_thread(news: dict, people: list[dict]) -> list[tuple[dict, str]]:
     by_id = {p["id"]: p for p in people}
     data = json.loads(m.group(0))
     news["head"] = clean(data.get("head", ""))
+    if re.search(r"ござ|御座|でやんす|べらんめ", news["head"]):  # 京言葉でない口上は出さない
+        news["head"] = ""
     out = []
     for c in data.get("comments", [])[:len(people)]:
         p = by_id.get(c.get("p")) or people[len(out) % len(people)]
