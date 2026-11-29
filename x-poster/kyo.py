@@ -14,6 +14,7 @@ import os
 import random
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -84,18 +85,7 @@ def fetch_news(seen: set[str]) -> dict | None:
     return None
 
 
-def ask_model(prompt: str) -> str:
-    """OpenAI 互換のチャットAPIを呼ぶ。GEMINI_API_KEY があれば Gemini、無ければ GitHub Models。"""
-    if os.environ.get("GEMINI_API_KEY", "").strip():
-        url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-        key = os.environ["GEMINI_API_KEY"].strip()
-        model = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
-    else:
-        url = "https://models.github.ai/inference/chat/completions"
-        key = os.environ.get("GITHUB_TOKEN", "").strip()
-        model = os.environ.get("KYO_MODEL", "openai/gpt-4.1-mini")
-        if not key:
-            sys.exit("::error title=AI::GITHUB_TOKEN がありません（ワークフローに models: read の権限が要ります）")
+def _call(url: str, key: str, model: str, prompt: str) -> tuple[int, str]:
     body = json.dumps({
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
@@ -106,17 +96,44 @@ def ask_model(prompt: str) -> str:
         "Authorization": f"Bearer {key}",
     })
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            raw, code, ctype = r.read(), r.status, r.headers.get("Content-Type", "")
+        with urllib.request.urlopen(req, timeout=90) as r:
+            return r.status, r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        msg = e.read().decode("utf-8", "replace").replace("\n", " ")[:300]
-        sys.exit(f"::error title=AI::{model} の呼び出しに失敗: {e.code} {msg}")
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        head = raw.decode("utf-8", "replace").replace("\n", " ")[:300]
-        sys.exit(f"::error title=AI::{model} の応答がJSONではありません: HTTP {code} {ctype} 本文={head!r}")
-    return data["choices"][0]["message"]["content"]
+        return e.code, e.read().decode("utf-8", "replace")
+    except Exception as e:  # 通信の一時的な失敗
+        return 0, str(e)
+
+
+def ask_model(prompt: str) -> str:
+    """OpenAI 互換のチャットAPIを呼ぶ。GEMINI_API_KEY があれば Gemini、無ければ GitHub Models。
+    混雑（429/5xx）のときは待って再試行し、それでもダメなら軽いモデルに切り替える。"""
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        key = os.environ["GEMINI_API_KEY"].strip()
+        models = [os.environ.get("GEMINI_MODEL", "gemini-flash-latest"), "gemini-flash-lite-latest"]
+    else:
+        url = "https://models.github.ai/inference/chat/completions"
+        key = os.environ.get("GITHUB_TOKEN", "").strip()
+        models = [os.environ.get("KYO_MODEL", "openai/gpt-4.1-mini")]
+        if not key:
+            sys.exit("::error title=AI::GITHUB_TOKEN がありません（ワークフローに models: read の権限が要ります）")
+    last = ""
+    for model in models:
+        for attempt in range(3):
+            code, text = _call(url, key, model, prompt)
+            if code == 200:
+                try:
+                    return json.loads(text)["choices"][0]["message"]["content"]
+                except (ValueError, KeyError, IndexError, TypeError):
+                    last = f"{model}: 応答の形が読めません {text[:200]!r}"
+                    break
+            last = f"{model}: {code} {text.replace(chr(10), ' ')[:200]}"
+            print(f"[ai] {last}")
+            if code in (0, 429) or code >= 500:
+                time.sleep(20 * (attempt + 1))
+                continue
+            break  # 認証エラーなどは待っても直らない
+    sys.exit(f"::error title=AI::AIの呼び出しに失敗しました（{last}）")
 
 
 def clean(s: str) -> str:
