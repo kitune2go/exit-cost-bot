@@ -241,6 +241,7 @@ THREAD_SIZE = 3  # スレッドで返信する人数
 
 
 def make_thread(news: dict, people: list[dict]) -> list[tuple[dict, str]]:
+    """戻り値の書き込みに加えて、news["head"] に瓦版売りの口上を入れる。"""
     """一度のAI呼び出しで、スレッドに並べる全員分の書き込みを作る。"""
     cast = "\n".join(f"- id:{p['id']} / {p['name']}（{p['era']}）: {p['style']}" for p in people)
     order = " → ".join(p["id"] for p in people)
@@ -262,7 +263,9 @@ def make_thread(news: dict, people: list[dict]) -> list[tuple[dict, str]]:
 先に判定: このニュースが次のどれかに当たるなら、書き込みは作らず {{"skip":true,"why":"理由"}} だけを返す。
 政治・行政・外交・軍事／事件・事故・裁判／災害・気象の注意喚起／死亡・病気・けが／被害者や遺族のいる話／特定の個人の不祥事や私生活／差別や宗教の対立
 
-出力はJSONのみ: {{"comments":[{{"p":"人物id","kyo":"京言葉の書き込み"}}]}}"""
+あわせて、江戸期の京の瓦版売り（読売）が通りで呼ばわる口上として、見出しを京言葉で言い換えた一文を作る（25〜45字、見出しの事実を変えない・足さない）。
+
+出力はJSONのみ: {{"head":"瓦版売りの口上","comments":[{{"p":"人物id","kyo":"京言葉の書き込み"}}]}}"""
     m = re.search(r"\{[\s\S]*\}", ask_model(prompt))
     if not m:
         sys.exit("::error title=AI::形式が読めませんでした")
@@ -270,8 +273,10 @@ def make_thread(news: dict, people: list[dict]) -> list[tuple[dict, str]]:
         print(f"[skip] {news['title']}: {json.loads(m.group(0)).get('why', '')}")
         return []
     by_id = {p["id"]: p for p in people}
+    data = json.loads(m.group(0))
+    news["head"] = clean(data.get("head", ""))
     out = []
-    for c in json.loads(m.group(0)).get("comments", [])[:len(people)]:
+    for c in data.get("comments", [])[:len(people)]:
         p = by_id.get(c.get("p")) or people[len(out) % len(people)]
         kyo = clean(c.get("kyo", ""))
         if kyo:
@@ -282,13 +287,18 @@ def make_thread(news: dict, people: list[dict]) -> list[tuple[dict, str]]:
 
 
 def build_parent(news: dict) -> str:
+    """先頭に瓦版売りの京言葉の口上、下に元の見出しと出典を残す。"""
+    head = news.get("head") or ""
+
     def compose(title):
-        lines = [f"【京言葉コメ欄】{title}"]
+        lines = ["【京言葉コメ欄】"]
+        if head:
+            lines.append(f"瓦版売り「{head}」")
+        src = f"（{news['source']}）" if news["source"] else ""
+        lines.append(f"元の見出し：{title}{src}")
         if with_link():
             lines.append(news["link"])
-        elif news["source"]:
-            lines.append(f"（出典：{news['source']}）")
-        lines.append("▼返信欄で、京都の各時代の人（AIが書く架空の人物）が語ります。コメントはフィクションです")
+        lines.append("▼返信欄は各時代の京都人（AIが書く架空の人物）。フィクションです")
         return "\n".join(lines)
 
     def w(text):
