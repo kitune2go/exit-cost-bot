@@ -34,7 +34,8 @@ NG_WORDS = [
     "火災", "地震", "津波", "震災", "豪雨", "災害", "戦争", "攻撃", "空爆", "虐待",
     "自殺", "いじめ", "性的", "わいせつ", "誘拐", "行方不明", "テロ", "裁判", "判決",
     "首相", "大臣", "議員", "選挙", "政党", "自民", "立憲", "維新", "公明", "共産", "国民民主",
-    "れいわ", "参政", "大統領", "政権",
+    "れいわ", "参政", "大統領", "政権", "政府", "政治", "国会", "議会", "与党", "野党", "候補",
+    "知事", "市長", "首長", "選挙", "市長選", "知事選", "総裁選", "代表選", "首脳", "外交", "制裁",
 ]
 
 PERSONAS = [
@@ -81,7 +82,12 @@ def fetch_news(seen: set[str]) -> dict | None:
             continue
         # 末尾の「 - 媒体名」を分ける
         head, _, source = title.rpartition(" - ")
-        return {"title": head or title, "source": source if head else "", "link": link}
+        head = head or title
+        source = source if head != title else ""
+        # 見出しの末尾に「：媒体名」「｜媒体名」が付いていれば落とす
+        if source:
+            head = re.sub(r"\s*[：:｜|]\s*" + re.escape(source) + r"\s*$", "", head)
+        return {"title": head, "source": source, "link": link}
     return None
 
 
