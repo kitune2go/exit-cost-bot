@@ -26,7 +26,9 @@ from bot import MAX_WEIGHT, post_weight, send_to_x, weight
 BASE = Path(__file__).resolve().parent
 STATE = BASE / "state" / "kyo.json"
 
-RSS = "https://news.google.com/rss?hl=ja&gl=JP&ceid=JP:ja"
+# 政治・事件・災害を避けるため、主要ニュースではなく軽めの分野だけから拾う
+TOPICS = ["TECHNOLOGY", "ENTERTAINMENT", "SPORTS", "SCIENCE"]
+RSS = "https://news.google.com/rss/headlines/section/topic/{}?hl=ja&gl=JP&ceid=JP:ja"
 
 # 被害者が出る話題・政治の話題は、架空の人物に茶化させない
 NG_WORDS = [
@@ -42,6 +44,8 @@ NG_WORDS = [
     # 危険を知らせる気象・防災の話題
     "警報", "注意報", "警戒", "避難", "竜巻", "落雷", "雷", "大雨", "大雪", "台風", "暴風", "噴火",
     "土砂", "氾濫", "洪水", "熱中症", "猛暑", "停電", "断水", "注意",
+    "内閣", "長官", "官房", "拉致", "北朝鮮", "ロシア", "ウクライナ", "イスラエル", "ガザ", "中国軍",
+    "自衛隊", "米軍", "核", "ミサイル", "訴訟", "提訴", "不祥事", "謝罪", "引退", "訃報", "逝去",
 ]
 
 PERSONAS = [
@@ -75,26 +79,34 @@ def save_state(state: dict) -> None:
     STATE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def fetch_news(seen: set[str]) -> dict | None:
-    req = urllib.request.Request(RSS, headers={"User-Agent": "kyo-bot/1.0"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        root = ET.fromstring(r.read())
-    for item in root.iter("item"):
-        title = (item.findtext("title") or "").strip()
-        link = (item.findtext("link") or "").strip()
-        if not title or not link or link in seen:
+def fetch_news(seen: set[str], limit: int = 6) -> list[dict]:
+    """軽めの分野のRSSから、未投稿で除外語を含まない候補を最大 limit 件返す。"""
+    topics = TOPICS[:]
+    random.shuffle(topics)
+    out = []
+    for t in topics:
+        try:
+            req = urllib.request.Request(RSS.format(t), headers={"User-Agent": "kyo-bot/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                root = ET.fromstring(r.read())
+        except Exception as e:
+            print(f"[news] {t}: 取得失敗 {e}")
             continue
-        if any(w in title for w in NG_WORDS):
-            continue
-        # 末尾の「 - 媒体名」を分ける
-        head, _, source = title.rpartition(" - ")
-        head = head or title
-        source = source if head != title else ""
-        # 見出しの末尾に「：媒体名」「｜媒体名」が付いていれば落とす
-        if source:
-            head = re.sub(r"\s*[：:｜|]\s*" + re.escape(source) + r"\s*$", "", head)
-        return {"title": head, "source": source, "link": link}
-    return None
+        for item in list(root.iter("item"))[:8]:
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            if not title or not link or link in seen or any(w in title for w in NG_WORDS):
+                continue
+            head, _, source = title.rpartition(" - ")
+            head = head or title
+            source = source if head != title else ""
+            if source:
+                head = re.sub(r"\s*[：:｜|]\s*" + re.escape(source) + r"\s*$", "", head)
+            out.append({"title": head, "source": source, "link": link})
+            break  # 1分野から1件ずつ
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _call(url: str, key: str, model: str, prompt: str) -> tuple[int, str]:
@@ -242,10 +254,16 @@ def make_thread(news: dict, people: list[dict]) -> list[tuple[dict, str]]:
 - 性別・出産・身体・容姿・年齢・国籍・病気には触れない
 - 実在の歴史上の人物を名乗らない
 
+先に判定: このニュースが次のどれかに当たるなら、書き込みは作らず {{"skip":true,"why":"理由"}} だけを返す。
+政治・行政・外交・軍事／事件・事故・裁判／災害・気象の注意喚起／死亡・病気・けが／被害者や遺族のいる話／特定の個人の不祥事や私生活／差別や宗教の対立
+
 出力はJSONのみ: {{"comments":[{{"p":"人物id","kyo":"京言葉の書き込み"}}]}}"""
     m = re.search(r"\{[\s\S]*\}", ask_model(prompt))
     if not m:
         sys.exit("::error title=AI::形式が読めませんでした")
+    if json.loads(m.group(0)).get("skip"):
+        print(f"[skip] {news['title']}: {json.loads(m.group(0)).get('why', '')}")
+        return []
     by_id = {p["id"]: p for p in people}
     out = []
     for c in json.loads(m.group(0)).get("comments", [])[:len(people)]:
@@ -304,7 +322,16 @@ def post_to_x(text: str, reply_to: str | None = None) -> str:
 def main_thread(state: dict, news: dict) -> None:
     people = random.sample(PERSONAS, THREAD_SIZE)
     people.sort(key=lambda p: [q["id"] for q in PERSONAS].index(p["id"]))  # 古い時代から順に
-    replies = [build_reply(p, kyo) for p, kyo in make_thread(news, people)]
+    replies = []
+    for cand in news:
+        items = make_thread(cand, people)
+        if items:
+            news = cand
+            replies = [build_reply(p, kyo) for p, kyo in items]
+            break
+    if not replies:
+        print("今日は扱える話題がありませんでした。休みます。")
+        return
     parent = build_parent(news)
     print(f"--- 今日の京言葉コメ欄（スレッド・{1 + len(replies)}件）---")
     print(parent)
@@ -333,6 +360,8 @@ def main_thread(state: dict, news: dict) -> None:
 def main() -> None:
     state = load_state()
     news = fetch_news(set(state["posted_links"]))
+    if news and os.environ.get("KYO_THREAD", "1") != "1":
+        news = news[0]
     if not news:
         print("投稿できるニュースがありません。今日は休みます。")
         return
