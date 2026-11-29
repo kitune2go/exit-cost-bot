@@ -105,6 +105,8 @@ def fetch_news(seen: set[str], limit: int = 6) -> list[dict]:
             source = source if head != title else ""
             if source:
                 head = re.sub(r"\s*[：:｜|]\s*" + re.escape(source) + r"\s*$", "", head)
+            head = re.sub(r"\s*[（(]\s*(画像|写真|動画)\s*\d+\s*/\s*\d+\s*[)）]\s*$", "", head)
+            head = re.sub(r"\s*[:：]\s*(地域ニュース|ニュース)\s*$", "", head)
             out.append({"title": head, "source": source, "link": link})
             break  # 1分野から1件ずつ
         if len(out) >= limit:
