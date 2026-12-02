@@ -50,22 +50,66 @@ NG_WORDS = [
     "自衛隊", "米軍", "核", "ミサイル", "訴訟", "提訴", "不祥事", "謝罪", "引退", "訃報", "逝去",
 ]
 
-PERSONAS = [
+# 人物は personas.txt から読む（1行1人「id|時代|名前|口調」、# で始まる行は休み）。
+# ファイルが無い・読めないときは、下の DEFAULT_PERSONAS で動く。
+PERSONAS_FILE = BASE / "personas.txt"
+
+DEFAULT_PERSONAS = [
     {"id": "heian", "name": "宰相の君", "era": "平安",
      "style": "平安の宮廷女房の雅な言葉。〜はべり、〜けり、をかし、あはれ、いと"},
+    {"id": "kama", "name": "鴨川端の琵琶法師", "era": "鎌倉",
+     "style": "鎌倉の京の琵琶法師の語り口。〜なり、〜けり、あはれなる。何の話でも最後は諸行無常・盛者必衰に持っていく"},
     {"id": "muro", "name": "柳酒屋の亭主", "era": "室町",
      "style": "室町の京の町衆の口語。〜ぢゃ、〜でおりやる、なう"},
+    {"id": "momo", "name": "南蛮好きの扇屋", "era": "安土桃山",
+     "style": "安土桃山の京の町衆。〜ぢゃ、〜でおりやる、珍しや。新しい物に目がなく、何でも南蛮渡りの品（カステイラ、時計、眼鏡）にたとえてはしゃぐ"},
     {"id": "edo", "name": "呉服屋の隠居", "era": "江戸",
      "style": "江戸期の京の商家言葉。〜どす、〜おす、〜しはる、さかい。勘定高く遠回しに皮肉る"},
     {"id": "baku", "name": "祇園の小菊", "era": "幕末",
      "style": "幕末の祇園の花街言葉。〜どすえ、おおきに、かなんわ、〜しとくれやす"},
     {"id": "meiji", "name": "西陣の織り職人", "era": "明治",
      "style": "明治の西陣の職人言葉。〜や、〜しよる、ほな、あかん、えらいこっちゃ"},
+    {"id": "taisho", "name": "吉田のハイカラ書生", "era": "大正",
+     "style": "大正の京都の学生。京都弁にカタカナ語まじり、〜どすな、実にモダンや、ハイカラやわ。西洋かぶれで何にでも感心し、哲学めかす"},
     {"id": "showa", "name": "錦のおばあちゃん", "era": "昭和",
      "style": "昭和の京都の年配女性。〜え、〜はる、はんなり、よろしおすな。やわらかく刺す"},
     {"id": "heisei", "name": "百万遍の下宿生", "era": "平成",
      "style": "平成の京都の学生。京都弁まじりの若者言葉、〜やん、知らんけど。理屈っぽく脱線する"},
+    {"id": "reiwa", "name": "四条烏丸の会社員", "era": "令和",
+     "style": "令和の京都の会社員。今の京都弁、〜してはる、〜やし、しんどいわ。ニュースを職場や暮らしの現実に引き戻してツッコむ"},
+    {"id": "kitsune", "name": "伏見のお狐さん", "era": "時代不詳",
+     "style": "千年あまり京を見てきた稲荷の狐。はんなりした古い京言葉、〜どすえ、〜やおへんか、コン。人の世の騒ぎを上から面白がり、前の書き込みをまとめて軽く茶化す"},
 ]
+
+
+def load_personas() -> list[dict]:
+    """personas.txt を読む。書き間違いの行は飛ばし、3人そろわなければ既定の一覧に戻す。"""
+    if not PERSONAS_FILE.exists():
+        return DEFAULT_PERSONAS
+    out, seen = [], set()
+    try:
+        lines = PERSONAS_FILE.read_text(encoding="utf-8").splitlines()
+    except Exception as e:
+        print(f"::warning title=Personas::personas.txt が読めません（{e}）。既定の人物で動きます")
+        return DEFAULT_PERSONAS
+    for n, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [s.strip() for s in line.split("|")]
+        if len(parts) != 4 or not all(parts) or parts[0] in seen:
+            print(f"::warning title=Personas::personas.txt {n}行目を飛ばしました: {line[:40]}")
+            continue
+        pid, era, name, style = parts
+        seen.add(pid)
+        out.append({"id": pid, "era": era, "name": name, "style": style})
+    if len(out) < 3:
+        print("::warning title=Personas::使える人物が3人未満なので、既定の人物で動きます")
+        return DEFAULT_PERSONAS
+    return out
+
+
+PERSONAS = load_personas()
 
 
 def load_state() -> dict:
