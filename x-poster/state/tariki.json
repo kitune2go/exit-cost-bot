@@ -3,13 +3,15 @@
     "qiAql658sHk",
     "xYrtTTf-iNg",
     "e4TNcqlykLI",
-    "LeKmECmN5w0"
+    "LeKmECmN5w0",
+    "D6UCDUnw94I"
   ],
   "posted_channels": [
     "UCDs8yFb2fmDzxWTaCEOFDqw",
     "UCLPY95DQA9JczGK3pdZqrdA",
     "UCI4TIMy7KwkgR1TMx5xN1PQ",
-    "UCMDO1C4Oos7zcLd8Kqu9VQg"
+    "UCMDO1C4Oos7zcLd8Kqu9VQg",
+    "UCopC8Tj_tEFsEiMsqSkdozw"
   ],
   "history": [
     {
@@ -35,6 +37,12 @@
       "id": "2127989069586239949",
       "video": "LeKmECmN5w0",
       "views": 3
+    },
+    {
+      "at": "2026-12-03T09:19:19.452756+00:00",
+      "id": "2128418794250915977",
+      "video": "D6UCDUnw94I",
+      "views": 6
     }
   ]
 }
