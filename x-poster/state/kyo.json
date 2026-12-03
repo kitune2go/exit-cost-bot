@@ -3,7 +3,8 @@
     "https://news.google.com/rss/articles/CBMickFVX3lxTE0wWS14S2t4SWphM0JZU3NFMk1JY25fRzZ0U0c3cjdtbTNaaXhuWHhfY2dRVEtsVDJYWEdobUZlZ0dMTnlQZWdzNHk0ZFFUXzBIQnk5cnVNNDBFTmdZUnJBX3BFMFJHeTl3TmpJbnJjQjFCdw?oc=5",
     "https://news.google.com/rss/articles/CBMif0FVX3lxTE1UNWY4YmJkb2dqYkJZNHZ3b2M0UVpXd0l4OVljOFFSWktGVGtMSEZmQllQQ2RUZ2d3WGJnVGp1aHp3NFN5THBobE9pMEpCVjFPV09Fd0RFYnNVbXZVdTd0SFRFRE1ONFhGdXJvNkowN3pXUl9zMEh5WlhkVzgyeW8?oc=5",
     "https://news.google.com/rss/articles/CBMiiAFBVV95cUxPaTYzVVhlbm1VTmFhbG9Db3VoOVRieFZQa2JoZzZWUlVqSWJfdDhDQl9zN2xJd0Z3aDlfVGtyUEFQUlB3UHA0UlVCVklGUHRGRUZyX3gzQkVXbEN2ekMwRk5LUWZCNVZoWWdSc0dkTU1NN2x2ZGJIb1BjTy1xdzc4cnp0ZUF0SDZD?oc=5",
-    "https://news.google.com/rss/articles/CBMiaEFVX3lxTE94MTgzUGFTN0cxNm56NmUtN3VIb0lpVTEzMVR3bGE0SVBjSWc2UkdLckprUG5XeXFBa3pVc0l6LUE5SGlIVnZ1THVYUThzZjZESlNOMVBfMDF2a1V1aFF3YXh3ZC1NejJ0?oc=5"
+    "https://news.google.com/rss/articles/CBMiaEFVX3lxTE94MTgzUGFTN0cxNm56NmUtN3VIb0lpVTEzMVR3bGE0SVBjSWc2UkdLckprUG5XeXFBa3pVc0l6LUE5SGlIVnZ1THVYUThzZjZESlNOMVBfMDF2a1V1aFF3YXh3ZC1NejJ0?oc=5",
+    "https://news.google.com/rss/articles/CBMidEFVX3lxTFBTUHlJN2ZweWlocGVCS3VhLTFKclpDRm5hRnh4akZqRVZrbTBJWEE0bzZScEczdWdMeVlTOUZNU1ZqUi1IQTRvekxRZktqYk1qZS1ZN0dzWDdGRTBsY0ZsQ0liQy1pZ2tjcUhCNllTS1lYa1lH?oc=5"
   ],
   "history": [
     {
@@ -60,6 +61,20 @@
         "edo",
         "baku",
         "showa"
+      ]
+    },
+    {
+      "at": "2026-12-03T02:15:47.122517+00:00",
+      "ids": [
+        "2128312165274628311",
+        "2128312166717567438",
+        "2128312180554494111",
+        "2128312194479665281"
+      ],
+      "people": [
+        "heian",
+        "muro",
+        "kitsune"
       ]
     }
   ]
