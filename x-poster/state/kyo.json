@@ -5,7 +5,8 @@
     "https://news.google.com/rss/articles/CBMiiAFBVV95cUxPaTYzVVhlbm1VTmFhbG9Db3VoOVRieFZQa2JoZzZWUlVqSWJfdDhDQl9zN2xJd0Z3aDlfVGtyUEFQUlB3UHA0UlVCVklGUHRGRUZyX3gzQkVXbEN2ekMwRk5LUWZCNVZoWWdSc0dkTU1NN2x2ZGJIb1BjTy1xdzc4cnp0ZUF0SDZD?oc=5",
     "https://news.google.com/rss/articles/CBMiaEFVX3lxTE94MTgzUGFTN0cxNm56NmUtN3VIb0lpVTEzMVR3bGE0SVBjSWc2UkdLckprUG5XeXFBa3pVc0l6LUE5SGlIVnZ1THVYUThzZjZESlNOMVBfMDF2a1V1aFF3YXh3ZC1NejJ0?oc=5",
     "https://news.google.com/rss/articles/CBMidEFVX3lxTFBTUHlJN2ZweWlocGVCS3VhLTFKclpDRm5hRnh4akZqRVZrbTBJWEE0bzZScEczdWdMeVlTOUZNU1ZqUi1IQTRvekxRZktqYk1qZS1ZN0dzWDdGRTBsY0ZsQ0liQy1pZ2tjcUhCNllTS1lYa1lH?oc=5",
-    "https://news.google.com/rss/articles/CBMiU0FVX3lxTE1Xa2dJRWxna0xEUXR2b19yTC1jNWZjOWdQNlhWRWRfb3Zra3VyaXNURXY0eHNDSHpwR0NLVEJ6ZFEtaXhZRU0tRE5TOVlXS1FrX2lr?oc=5"
+    "https://news.google.com/rss/articles/CBMiU0FVX3lxTE1Xa2dJRWxna0xEUXR2b19yTC1jNWZjOWdQNlhWRWRfb3Zra3VyaXNURXY0eHNDSHpwR0NLVEJ6ZFEtaXhZRU0tRE5TOVlXS1FrX2lr?oc=5",
+    "https://news.google.com/rss/articles/CBMimgFBVV95cUxQSkZOenVYQmFUeEVvd190Rzh6bldkNFNfRXE3aWkxSmtHOUdyVWpISUczd0I3Sk9yWmloSDVRM21HREFkWG5wc2NERXg4S1JpNlFWdWkwUzVzejFqRHZIa2hiNnp2M1VJM2QxQlJZdnR1eWR4QXIyS01HMXlVbHQ0ZDY2SUpHZDF3RG9ZbTNOREVmSGE2Q0pOTXdB?oc=5"
   ],
   "history": [
     {
@@ -90,6 +91,20 @@
         "momo",
         "taisho",
         "reiwa"
+      ]
+    },
+    {
+      "at": "2026-12-05T11:54:14.725368+00:00",
+      "ids": [
+        "2129182515231629594",
+        "2129182516473151892",
+        "2129182530138145163",
+        "2129182543748685838"
+      ],
+      "people": [
+        "heian",
+        "kama",
+        "momo"
       ]
     }
   ]
