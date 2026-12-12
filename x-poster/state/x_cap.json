@@ -1,0 +1,5 @@
+{
+  "month": "2026-12",
+  "since": "2026-12-13T08:18:02+09:00",
+  "detail": "403 {\"detail\":\"Your monthly spend cap has been reached.\",\"status\":403,\"title\":\"Forbidden\",\"type\":\"https://api.x.com/2/problems/spend-cap-reached\"}"
+}
