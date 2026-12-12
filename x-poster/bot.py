@@ -21,6 +21,8 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 STATE = BASE / "state" / "state.json"
 POSTS = BASE / "posts.txt"
+CAP = BASE / "state" / "x_cap.json"   # X の月間上限に当たった月の記録（3つの bot で共有）
+JST = timezone(timedelta(hours=9))
 
 NEWS_QUERIES = [
     "情報漏洩 お詫び",
@@ -35,6 +37,63 @@ NEWS_COMMENTS = [
     "集めるときは一瞬、漏れたときの後始末は受け手持ち。",
 ]
 MAX_WEIGHT = 280  # X の上限（日本語1字=2、半角1字=1、URL=23）
+
+
+# ---- X の月間上限（spend cap）に当たったときは「失敗」ではなく「今月はお休み」にする ----
+class XCapReached(Exception):
+    """X の月間の利用上限に当たった。月が替われば戻る。"""
+
+
+def this_month() -> str:
+    return datetime.now(JST).strftime("%Y-%m")
+
+
+def is_cap_response(status: int, body: str) -> bool:
+    # 上限の返事だけを見分ける（ほかの 403/429 は今まで通り失敗にして気づけるようにする）
+    return status in (402, 403, 429) and any(
+        k in body for k in ("spend-cap-reached", "usage-capped", "UsageCapExceeded", "monthly spend cap"))
+
+
+def _summary(text: str) -> None:
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(text + "\n")
+
+
+def mark_capped(detail: str) -> None:
+    CAP.parent.mkdir(parents=True, exist_ok=True)
+    CAP.write_text(json.dumps({"month": this_month(), "since": datetime.now(JST).isoformat(timespec="seconds"),
+                               "detail": detail[:300]}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def capped_this_month() -> bool:
+    if os.environ.get("X_FORCE") == "1":  # 手動の実行は記録を無視して試す（上限を上げたあとの確認用）
+        return False
+    try:
+        return json.loads(CAP.read_text(encoding="utf-8")).get("month") == this_month()
+    except (OSError, ValueError):
+        return False
+
+
+def rest(msg: str) -> None:
+    print(f"::notice title=X 月間上限::{msg}")
+    _summary(f"### 今月はお休み\n\n{msg}")
+    sys.exit(0)
+
+
+def skip_if_capped(name: str) -> None:
+    """上限に当たった月は、AI や YouTube を呼ぶ前に休む（無駄に使わない）。"""
+    if capped_this_month():
+        rest(f"{name}：X の月間上限に {this_month()} 中に当たっているので、今月は投稿しません。月が替われば自動で再開します。")
+
+
+def run_with_cap(name: str, main) -> None:
+    try:
+        main()
+    except XCapReached as e:
+        mark_capped(str(e))
+        rest(f"{name}：X の月間上限に当たりました。今月は投稿をお休みし、月が替われば自動で再開します。（{e}）")
 
 
 def weight(text: str) -> int:
@@ -177,6 +236,8 @@ def diagnose() -> None:
 def send_to_x(text: str) -> str:
     session = _oauth_session()
     r = session.post("https://api.x.com/2/tweets", json={"text": text}, timeout=30)
+    if is_cap_response(r.status_code, r.text):
+        raise XCapReached(f"{r.status_code} {r.text}".replace("\n", " ")[:300])
     if r.status_code == 401:
         # 秘密の中身は出さず、長さと形だけを表示して貼り間違いを見分ける
         def shape(k):
@@ -201,6 +262,7 @@ def main() -> None:
     if mode == "diagnose":
         diagnose()
         return
+    skip_if_capped("片道会計bot")
 
     news = None
     if mode in ("mixed", "news"):
@@ -236,4 +298,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_with_cap("片道会計bot", main)
