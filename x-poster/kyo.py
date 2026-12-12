@@ -369,12 +369,14 @@ def build_reply(p: dict, kyo: str) -> str:
 
 
 def post_to_x(text: str, reply_to: str | None = None) -> str:
-    from bot import _oauth_session
+    from bot import _oauth_session, is_cap_response, XCapReached
 
     payload = {"text": text}
     if reply_to:
         payload["reply"] = {"in_reply_to_tweet_id": reply_to}
     r = _oauth_session().post("https://api.x.com/2/tweets", json=payload, timeout=30)
+    if is_cap_response(r.status_code, r.text):
+        raise XCapReached(f"{r.status_code} {r.text}".replace("\n", " ")[:300])
     if r.status_code >= 300:
         msg = f"X への投稿に失敗: {r.status_code} {r.text}".replace("\n", " ")
         print(f"::error title=X API::{msg}")
@@ -408,19 +410,28 @@ def main_thread(state: dict, news: dict) -> None:
     ids = [post_to_x(parent)]
     print(f"親投稿: https://x.com/i/web/status/{ids[0]}")
     state["posted_links"].append(news["link"])  # 親が出た時点で、同じニュースは二度と使わない
+    from bot import XCapReached
+    capped = None
     try:
         for r in replies:
             ids.append(post_to_x(r, reply_to=ids[-1]))
             time.sleep(3)
+    except XCapReached as e:  # 親は出たので記録は残し、そのあとで「お休み」にする
+        capped = e
+        print(f"::warning title=Thread::返信の途中で X の月間上限に当たりました（{len(ids) - 1}/{len(replies)}件）")
     except RuntimeError:
         print(f"::warning title=Thread::返信が途中で止まりました（{len(ids) - 1}/{len(replies)}件）")
     state["history"].append({"at": datetime.now(timezone.utc).isoformat(), "ids": ids,
                              "people": [p["id"] for p in people]})
     save_state(state)
     print(f"スレッドを投稿しました: {len(ids)}件")
+    if capped:
+        raise capped
 
 
 def main() -> None:
+    from bot import skip_if_capped
+    skip_if_capped("京言葉コメ欄")
     state = load_state()
     news = fetch_news(set(state["posted_links"]))
     if news and os.environ.get("KYO_THREAD", "1") != "1":
@@ -453,4 +464,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    from bot import run_with_cap
+    run_with_cap("京言葉コメ欄", main)

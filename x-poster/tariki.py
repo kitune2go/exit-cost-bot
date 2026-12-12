@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from bot import MAX_WEIGHT, post_weight, send_to_x
+from bot import MAX_WEIGHT, post_weight, send_to_x, skip_if_capped, run_with_cap
 
 BASE = Path(__file__).resolve().parent
 STATE = BASE / "state" / "tariki.json"
@@ -238,6 +238,7 @@ def build_post(v: dict) -> tuple[str, str]:
 
 
 def main() -> None:
+    skip_if_capped("他力選曲")
     state = load_state()
     optout = load_optout()
     key = api_key()
@@ -275,4 +276,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_with_cap("他力選曲", main)
