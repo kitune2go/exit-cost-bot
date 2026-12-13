@@ -94,9 +94,9 @@ EXIT COSTは、入力された対象を最初から「支配」と決めつけ�
 
 > 無料の入口は自由を意味しない。退出時に失うものが増えるほど、選択は制度への依存へ変わる。
 
-## X 自動投稿（x-poster）
+## X 手動投稿デスク（x-poster）
 
-`x-poster/` に、1日1回 X へ警句・ニュース連動の投稿をする仕組みがあります（AI不使用、GitHub Actions で動作）。設定は [x-poster/README.md](x-poster/README.md) を参照。
+3本のBotがGitHub Actionsで投稿原稿を自動生成し、GitHub Pagesで閲覧・コピーしてXへ手動投稿します。投稿用X APIは使いません。[設定・運用](x-poster/README.md) を参照。
 
 ## License
 
