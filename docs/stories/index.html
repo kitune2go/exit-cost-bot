@@ -63,6 +63,28 @@ svg.arc{width:100%;height:110px;display:block;margin-top:6px}
 .dot{fill:var(--blue)}.dot.cur{fill:var(--red);stroke:var(--ink)}
 .back{font:12px var(--mono);opacity:.7;text-decoration:none}
 footer{font:10px var(--mono);opacity:.45;text-align:center;margin-top:26px}
+ 
+.library-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0 20px}
+.library-controls label{display:flex;flex-direction:column;gap:3px;font-size:12px;min-width:0}
+.library-controls .wide{grid-column:1/-1}
+.library-controls input,.library-controls select{width:100%;min-width:0;min-height:44px;padding:8px;font:16px var(--jp);background:var(--sheet);color:var(--ink);border:1px solid var(--line);border-radius:3px}
+.sourcebar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-top:14px;font-size:12px}
+.sourcebar span{flex:1;min-width:160px;overflow-wrap:anywhere}
+.library-group{border-bottom:1px solid var(--line);padding:15px 0}
+.library-group:last-child{border-bottom:0}
+.library-group h2{font:600 20px/1.5 var(--jp);margin:6px 0}
+.library-group details{margin:10px 0 0;padding-top:8px}
+.library-group summary,.reader-tools summary{font-size:14px;letter-spacing:.04em}
+.library-group .entry{padding:10px 8px}
+.library-group .entry .t{font-size:16px}
+.library-count{font-size:12px;opacity:.75}
+.reader-tools{margin-top:34px}
+.reader-tools .banner-panel{margin-top:14px}
+.read-progress{height:4px;background:var(--line);margin:14px 0}
+.read-progress span{display:block;height:100%;background:var(--red)}
+a[aria-current="page"]{border-color:var(--red);font-weight:600}
+.reader-heading{overflow-wrap:anywhere}
+@media(max-width:480px){main{padding:18px 9px 44px}.sheet>.inner{padding:16px 12px;margin:4px}.library-controls{gap:8px}.prose p{font-size:17px;line-height:2}.reader-heading{font-size:24px!important}}
 </style>
 </head>
 <body>
@@ -72,6 +94,7 @@ footer{font:10px var(--mono);opacity:.45;text-align:center;margin-top:26px}
     <h1>物語生成機関</h1>
     <p class="sub">毎朝一章、聖典と伏線を引き継ぐ日刊連載</p>
   </header>
+  <div class="sourcebar"><span id="data-source" role="status" aria-live="polite">配信元を確認中…</span><button type="button" id="refresh-data">最新データを取得</button></div>
   <div id="app" class="sheet"><div class="inner"><p class="empty">読み込み中…</p></div></div>
   <footer>AIによる自動生成の創作です。登場人物・団体はすべて架空です。</footer>
 </main>
@@ -82,11 +105,70 @@ const CAT = {object:'物体', relation:'関係', world:'世界', debt:'負債'};
 const SEV = {high:'重大', medium:'中', low:'軽微'};
 let index = [], story = null, page = 0, whole = false;
 
-async function getJSON(url) {
-  const r = await fetch(url, {cache: 'no-store'});
-  if (!r.ok) throw new Error(r.status);
-  return r.json();
+
+let sourceMode = 'pages', indexError = '', routeVersion = 0, indexRequest = 0;
+const RAW_BASE = 'https://raw.githubusercontent.com/kitune2go/exit-cost-bot/main/docs/stories/';
+const filters = {q:'',kind:'',genre:'',month:'',sort:'newest'};
+let libraryPage = 1;
+const LIBRARY_PAGE_SIZE = 20;
+// BEGIN LIBRARY CORE
+function entryId(e){return e.id||e.date}
+function validIndex(d){return Array.isArray(d)&&d.every(e=>e&&typeof e.title==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(e.date)&&typeof entryId(e)==="string"&&/^[A-Za-z0-9_-]+$/.test(entryId(e)))&&new Set(d.map(entryId)).size===d.length}
+function validStory(d,id){return d&&entryId(d)===id&&typeof d.title==="string"&&d.bible&&Array.isArray(d.macroArc)&&d.macroArc.every(b=>typeof b.intensity==="number")&&Array.isArray(d.pages)&&d.pages.length>0&&d.pages.every(p=>typeof p.text==="string"&&p.beat)}
+function serialInfo(e){return e.series?.id?{...e.series,title:e.title,key:"series:"+e.series.id}:e.collection?.id?{...e.collection,key:"collection:"+e.collection.id}:null}
+function normalizeSearch(s){return String(s??"").normalize("NFKC").toLocaleLowerCase("ja")}
+function selectLibrary(entries,filters){
+ const tokens=normalizeSearch(filters.q).trim().split(/\s+/).filter(Boolean);
+ const groups=new Map();
+ for(const e of entries){
+  const s=serialInfo(e), key=s?.key||"entry:"+entryId(e);
+  if(!groups.has(key))groups.set(key,{key,title:s?.title||e.title,serial:s,entries:[]});
+  groups.get(key).entries.push(e);
+ }
+ const result=[];
+ for(const g of groups.values()){
+  g.entries.sort((a,b)=>g.serial?Number(serialInfo(a).episode)-Number(serialInfo(b).episode):b.date.localeCompare(a.date));
+  g.latest=g.entries.reduce((a,b)=>a.date>=b.date?a:b);
+  const matches=g.entries.filter(e=>{
+    const kind=e.edition==="extra"?"extra":e.series?"series":"short";
+    const hay=normalizeSearch([g.title,e.title,e.topic,e.genre,e.date,entryId(e)].join(" "));
+    return (!filters.kind||kind===filters.kind)&&(!filters.genre||e.genre===filters.genre)&&(!filters.month||e.date.startsWith(filters.month))&&tokens.every(t=>hay.includes(t));
+  });
+  if(!matches.length)continue;
+  g.matches=matches;
+  const expected=Number(g.serial?.total);
+  g.complete=!!g.serial&&expected>0&&g.entries.length===expected&&g.entries.every((e,i)=>Number(serialInfo(e).episode)===i+1&&Number(serialInfo(e).total)===expected);
+  result.push(g);
+ }
+ return result.sort((a,b)=>filters.sort==="oldest"?a.entries[0].date.localeCompare(b.entries[0].date):filters.sort==="title"?a.title.localeCompare(b.title,"ja"):b.latest.date.localeCompare(a.latest.date)||a.title.localeCompare(b.title,"ja"));
 }
+// END LIBRARY CORE
+async function fetchData(path, mode) {
+  if (!/^(index\.json|data\/[A-Za-z0-9_-]+\.json)$/.test(path)) throw Error('無効な参照先');
+  const response = await fetch((mode==='raw'?RAW_BASE:'')+path, {cache:'no-store', ...(typeof AbortSignal!=='undefined'&&AbortSignal.timeout?{signal:AbortSignal.timeout(10000)}:{})});
+  if(!response.ok)throw Error('HTTP '+response.status);
+  const data=await response.json();
+  if(path==='index.json'?!validIndex(data):!validStory(data,path.slice(5,-5)))throw Error('データ形式またはIDが不一致です');
+  return data;
+}
+async function getJSON(path){return fetchData(path,sourceMode);}
+function showSource(){
+  const el=document.querySelector('#data-source');
+  el.textContent=indexError?'索引の取得に失敗しました':sourceMode==='raw'?'配信元：GitHub最新データ（キャッシュ遅延の場合あり）':'配信元：Pages保存版（最新データ未取得）';
+}
+async function loadIndex(){
+  const request=++indexRequest;
+  let data, mode='raw', error='';
+  try{data=await fetchData('index.json','raw');}
+  catch(rawError){
+    mode='pages';
+    try{data=await fetchData('index.json','pages');}
+    catch(pagesError){error='最新データ・保存版とも取得できません：'+pagesError.message;}
+  }
+  if(request!==indexRequest)return false;
+  indexError=error;index=data||[];sourceMode=mode;showSource();return true;
+}
+
 
 // BEGIN EXPORT CORE (also exercised by the Node test)
 function exportText(records, markdown = false) {
@@ -120,8 +202,8 @@ async function collectExportRecords(record, entries, scope, fetchRecord) {
   if (scope !== 'series' || !record.series) return [record];
   const selected = entries.filter(e => e.series?.id === record.series.id)
     .sort((a,b) => a.series.episode-b.series.episode);
-  if (!selected.length || !selected.some(e => e.date === record.date)) throw new Error('連載一覧を取得できません。ページを再読み込みしてください');
-  const records = await Promise.all(selected.map(e => e.date === record.date ? record : fetchRecord(e.date)));
+  if (!selected.length || !selected.some(e => (e.id || e.date) === (record.id || record.date))) throw new Error('連載一覧を取得できません。ページを再読み込みしてください');
+  const records = await Promise.all(selected.map(e => (e.id || e.date) === (record.id || record.date) ? record : fetchRecord(e.id || e.date)));
   if (!records.every((r,i) => r.series?.id === record.series.id && r.series.episode === i+1 && r.series.total === record.series.total && Array.isArray(r.pages) && r.pages.length)) {
     throw new Error('連載データに欠落または不整合があります');
   }
@@ -357,15 +439,49 @@ function bindBanner(s) {
   generate();
 }
 
-function renderList() {
-  document.title = '日刊 物語生成機関';
-  if (!index.length) { app.innerHTML = '<p class="empty">まだ一本もありません。最初の物語は翌朝に届きます。</p>'; return; }
-  app.innerHTML = '<p class="eyebrow">BACK NUMBERS · ' + index.length + '回・短編</p>' + index.map(e => `
-    <a class="entry" href="#${esc(e.id || e.date)}">
-      <div class="d">${esc(e.date)}${e.edition === "extra" ? " · 臨時増刊" : ""} · ${esc(e.pages)}頁${e.genre ? ' · ' + esc(e.genre) : ''}</div>
-      <div class="t">${esc(e.title)}${e.series ? " · 第" + esc(e.series.episode) + "/" + esc(e.series.total) + "回" : ""}</div>
-      <div class="q">${e.topic ? '題材：' + esc(e.topic) : '題材：自動着想'}</div>
-    </a>`).join('');
+
+function entryLink(e){return '#'+encodeURIComponent(entryId(e));}
+function entryHTML(e, nested=false){
+ const s=serialInfo(e);
+ return '<a class="entry" href="'+entryLink(e)+'"><div class="d">'+esc(e.date)+(e.edition==='extra'?' · 臨時増刊':'')+' · '+esc(e.pages)+'頁'+(e.genre?' · '+esc(e.genre):'')+'</div><div class="t">'+(nested&&s?'第'+esc(s.episode)+'回　':'')+esc(e.title)+'</div><div class="q">'+esc(e.topic||'自動着想')+'</div></a>';
+}
+function selectOptions(values,selected,all){
+ return '<option value="">'+esc(all)+'</option>'+values.map(v=>'<option value="'+esc(v)+'"'+(v===selected?' selected':'')+'>'+esc(v)+'</option>').join('');
+}
+function renderLibraryResults(){
+ const result=selectLibrary(index,filters);
+ const pageCount=Math.max(1,Math.ceil(result.length/LIBRARY_PAGE_SIZE));
+ libraryPage=Math.max(1,Math.min(pageCount,libraryPage));
+ const showing=result.slice((libraryPage-1)*LIBRARY_PAGE_SIZE,libraryPage*LIBRARY_PAGE_SIZE);
+ const content=showing.map(g=>{
+   if(!g.serial)return entryHTML(g.entries[0]);
+   const first=g.entries[0],last=g.entries[g.entries.length-1];
+   const number=g.entries.length, total=Number(g.serial.total)||0;
+   const state=g.complete?'完結':total?number+' / '+total+'回掲載':'掲載 '+number+'回';
+   const filtered=g.matches.length!==number;
+   return '<section class="library-group"><div class="d eyebrow">'+esc(g.latest.date)+' · '+(first.edition==='extra'?'増刊連載':'連載')+' · '+esc(state)+'</div><h2>'+esc(g.title)+'</h2><div class="toolbar"><a class="btn" href="'+entryLink(first)+'">第'+esc(serialInfo(first).episode)+'回から読む</a><a class="btn" href="'+entryLink(last)+'">最新回</a></div><details'+(filtered||filters.q.trim()?' open':'')+'><summary>掲載回一覧（'+number+'回'+(filtered?'・該当 '+g.matches.length+'回':'')+'）</summary>'+g.matches.map(e=>entryHTML(e,true)).join('')+'</details></section>';
+ }).join('');
+ const target=document.querySelector('#library-results');
+ target.innerHTML='<p class="library-count" role="status">'+result.length+'作品・シリーズ／'+result.reduce((n,g)=>n+g.matches.length,0)+'回・短編　（全'+index.length+'件）</p>'+(content||'<p class="empty">条件に一致する作品がありません。</p>')+(pageCount>1?'<nav class="pager"><button id="lib-prev" '+(libraryPage===1?'disabled':'')+'>← 前へ</button><span>'+libraryPage+' / '+pageCount+'</span><button id="lib-next" '+(libraryPage===pageCount?'disabled':'')+'>次へ →</button></nav>':'');
+ const prev=document.querySelector('#lib-prev'),next=document.querySelector('#lib-next');
+ if(prev)prev.onclick=()=>{libraryPage--;renderLibraryResults();target.scrollIntoView({block:'start'});};
+ if(next)next.onclick=()=>{libraryPage++;renderLibraryResults();target.scrollIntoView({block:'start'});};
+}
+function renderList(){
+ document.title='日刊 物語生成機関';story=null;
+ if(indexError){app.innerHTML='<p class="empty">'+esc(indexError)+'。上の「最新データを取得」から再試行できます。</p>';return;}
+ if(!index.length){app.innerHTML='<p class="empty">まだ一本もありません。</p>';return;}
+ const genres=[...new Set(index.map(e=>e.genre).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ja'));
+ const months=[...new Set(index.map(e=>e.date.slice(0,7)))].sort().reverse();
+ if(!genres.includes(filters.genre))filters.genre='';
+ if(!months.includes(filters.month))filters.month='';
+ app.innerHTML='<p class="eyebrow">LIBRARY · バックナンバー</p><h2 style="margin:6px 0">作品を探す</h2><div class="library-controls"><label class="wide">作品名・題材・ジャンル・日付<input type="search" id="lib-q" placeholder="例：午後三時、2026-12" value="'+esc(filters.q)+'"></label><label>掲載区分<select id="lib-kind"><option value="">すべて</option><option value="extra">臨時増刊</option><option value="series">通常連載</option><option value="short">通常短編</option></select></label><label>ジャンル<select id="lib-genre">'+selectOptions(genres,filters.genre,'すべて')+'</select></label><label>掲載月<select id="lib-month">'+selectOptions(months,filters.month,'すべて')+'</select></label><label>並び順<select id="lib-sort"><option value="newest">新しい順</option><option value="oldest">古い順</option><option value="title">作品名順</option></select></label><button type="button" id="lib-reset">絞り込みを解除</button></div><div id="library-results"></div>';
+ for(const key of ['q','kind','genre','month','sort']){
+   const field=document.querySelector('#lib-'+key);field.value=filters[key];
+   field.addEventListener(key==='q'?'input':'change',()=>{filters[key]=field.value;libraryPage=1;renderLibraryResults();});
+ }
+ document.querySelector('#lib-reset').onclick=()=>{Object.assign(filters,{q:'',kind:'',genre:'',month:'',sort:'newest'});libraryPage=1;renderList();};
+ renderLibraryResults();
 }
 
 function arcSVG(arc, cur) {
@@ -406,22 +522,27 @@ function renderStory() {
   const s = story, n = s.pages.length;
   document.title = s.title + '｜日刊 物語生成機関';
   const related = s.series ? index.filter(e => e.series?.id === s.series.id).sort((a,b) => a.series.episode-b.series.episode) : [];
-  const serialNav = related.length ? `<nav class="toolbar" aria-label="連載各回">${related.map(e => `<a class="btn" href="#${esc(e.date)}"${e.date === s.date ? ' aria-current="page"' : ""}>第${esc(e.series.episode)}回</a>`).join("")}</nav>` : "";
+  const indexed = index.find(e=>entryId(e)===entryId(s));
+  const group = indexed&&serialInfo(indexed);
+  const navigation = group ? index.filter(e=>serialInfo(e)?.key===group.key).sort((a,b)=>serialInfo(a).episode-serialInfo(b).episode) : related;
+  const serialNav = navigation.length ? '<nav class="toolbar" aria-label="連載各回">'+navigation.map(e=>'<a class="btn" href="'+entryLink(e)+'"'+(entryId(e)===entryId(s)?' aria-current="page"':'')+'>第'+esc(serialInfo(e).episode)+'回</a>').join('')+'</nav>' : '';
   const head = `<a class="back" href="#">← バックナンバー</a>
     <p class="eyebrow" style="margin-top:14px">${esc(s.date)}${s.edition === "extra" ? " · 臨時増刊" : ""}</p>
-    <h1 style="font-family:var(--jp);font-size:28px;font-weight:600">${esc(s.title)}</h1>
+    <h1 class="reader-heading" style="font-family:var(--jp);font-size:28px;font-weight:600">${esc(s.title)}</h1>
     ${s.series ? `<p class="eyebrow">第${esc(s.series.episode)}回 / 全${esc(s.series.total)}回${s.series.episode === s.series.total ? " · 完結" : ""}</p>` : ""}
     ${serialNav}
     <div class="meta"><span>題材：${esc(s.topic || '自動着想')}</span><span>${n}頁</span></div>
     <p class="question">問い：${esc(s.bible.dramaticQuestion)}</p>
-    ${arcSVG(s.macroArc, whole ? -1 : page)}
+    <div class="read-progress" aria-hidden="true"><span style="width:${whole?100:(page+1)*100/n}%"></span></div>
     <div class="toolbar">
       <button id="mode">${whole ? '一頁ずつ読む' : '全頁まとめて読む'}</button>
       <a class="btn" href="https://github.com/kitune2go/exit-cost-bot/blob/main/story-engine/archive/${esc(s.date.slice(0, 4))}/${esc(s.id || s.date)}.md">原稿（Markdown）</a>
     </div>
+    `;
+  const readerTools = `<details class="reader-tools"><summary>原稿出力・note／X投稿・見出し画像</summary>
     ${exportPanel(s, related.length)}
     ${sharePanel(s, related.length)}
-    ${bannerPanel(s, related.length)}`;
+    ${bannerPanel(s, related.length)}</details><details><summary>物語の感情曲線</summary>${arcSVG(s.macroArc,whole?-1:page)}</details>`;
   let body;
   if (whole) {
     body = s.pages.map((p, i) => `<div style="margin-top:28px"><div class="pagehead"><span>${i + 1} · ${esc(p.beat.beat)}</span><span>${esc(p.beat.targetEmotion)}</span></div><div class="prose">${prose(p.text)}</div></div>`).join('');
@@ -433,7 +554,7 @@ function renderStory() {
       <span style="font:12px var(--mono);opacity:.6">${page + 1} / ${n}</span>
       <button id="next" class="primary" ${page === n - 1 ? 'disabled' : ''}>次頁 →</button></nav>`;
   }
-  app.innerHTML = head + body + serialNav + notes(s);
+  app.innerHTML = head + body + serialNav + readerTools + notes(s);
   bindExport(s);
   bindShare(s);
   bindBanner(s);
@@ -443,24 +564,37 @@ function renderStory() {
   if (next) next.onclick = () => { page++; renderStory(); scrollTo(0, 0); };
 }
 
-async function route() {
-  const date = decodeURIComponent(location.hash.slice(1));
-  try {
-    if (!date) { renderList(); return; }
-    story = await getJSON('data/' + encodeURIComponent(date) + '.json');
-    page = 0; whole = false; renderStory(); scrollTo(0, 0);
-  } catch (e) {
-    app.innerHTML = '<p class="empty">読み込めませんでした（' + esc(e.message) + '）。<a href="#">一覧へ</a></p>';
-  }
-}
 
+async function route(){
+ const turn=++routeVersion;
+ try{
+   const id=decodeURIComponent(location.hash.slice(1));
+   if(!id){renderList();return;}
+   if(indexError)throw Error(indexError);
+   if(!/^[A-Za-z0-9_-]+$/.test(id))throw Error('無効な作品ID');
+   if(!index.some(e=>entryId(e)===id))throw Error('現在の索引に作品がありません。最新データを取得してください');
+   app.innerHTML='<p class="empty">物語を読み込み中…</p>';story=null;
+   const record=await getJSON('data/'+id+'.json');
+   if(turn!==routeVersion)return;
+   story=record;page=0;whole=false;renderStory();scrollTo(0,0);
+ }catch(e){
+   if(turn!==routeVersion)return;
+   story=null;
+   app.innerHTML='<p class="empty">読み込めませんでした（'+esc(e.message)+'）。<a href="#">一覧へ</a></p>';
+ }
+}
 addEventListener('keydown', e => {
   if (!story || whole || !location.hash || e.target?.matches('input,textarea,select,button,[contenteditable]')) return;
   if (e.key === 'ArrowRight' && page < story.pages.length - 1) { page++; renderStory(); }
   if (e.key === 'ArrowLeft' && page > 0) { page--; renderStory(); }
 });
 addEventListener('hashchange', route);
-getJSON('index.json').then(d => { index = Array.isArray(d) ? d : []; }).catch(() => { index = []; }).finally(route);
+async function refreshLibrary(){
+ const button=document.querySelector('#refresh-data');button.disabled=true;++routeVersion;
+ try{if(await loadIndex())await route();}finally{button.disabled=false;}
+}
+document.querySelector('#refresh-data').onclick=refreshLibrary;
+refreshLibrary();
 </script>
 </body>
 </html>
