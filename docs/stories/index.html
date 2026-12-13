@@ -108,7 +108,7 @@ function exportBundle(records, scope) {
 }
 function exportFilename(record, scope, extension) {
   const title = String(record.title || 'story').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 70);
-  return title + '_' + (scope === 'series' ? record.series.id + '_連載' : record.date + (record.series ? '_第' + record.series.episode + '回' : '')) + '.' + extension;
+  return title + '_' + (scope === 'series' ? record.series.id + '_連載' : (record.id || record.date) + (record.series ? '_第' + record.series.episode + '回' : '')) + '.' + extension;
 }
 async function collectExportRecords(record, entries, scope, fetchRecord) {
   if (scope !== 'series' || !record.series) return [record];
@@ -177,8 +177,8 @@ function renderList() {
   document.title = '日刊 物語生成機関';
   if (!index.length) { app.innerHTML = '<p class="empty">まだ一本もありません。最初の物語は翌朝に届きます。</p>'; return; }
   app.innerHTML = '<p class="eyebrow">BACK NUMBERS · ' + index.length + '回・短編</p>' + index.map(e => `
-    <a class="entry" href="#${esc(e.date)}">
-      <div class="d">${esc(e.date)} · ${esc(e.pages)}頁${e.genre ? ' · ' + esc(e.genre) : ''}</div>
+    <a class="entry" href="#${esc(e.id || e.date)}">
+      <div class="d">${esc(e.date)}${e.edition === "extra" ? " · 臨時増刊" : ""} · ${esc(e.pages)}頁${e.genre ? ' · ' + esc(e.genre) : ''}</div>
       <div class="t">${esc(e.title)}${e.series ? " · 第" + esc(e.series.episode) + "/" + esc(e.series.total) + "回" : ""}</div>
       <div class="q">${e.topic ? '題材：' + esc(e.topic) : '題材：自動着想'}</div>
     </a>`).join('');
@@ -224,7 +224,7 @@ function renderStory() {
   const related = s.series ? index.filter(e => e.series?.id === s.series.id).sort((a,b) => a.series.episode-b.series.episode) : [];
   const serialNav = related.length ? `<nav class="toolbar" aria-label="連載各回">${related.map(e => `<a class="btn" href="#${esc(e.date)}"${e.date === s.date ? ' aria-current="page"' : ""}>第${esc(e.series.episode)}回</a>`).join("")}</nav>` : "";
   const head = `<a class="back" href="#">← バックナンバー</a>
-    <p class="eyebrow" style="margin-top:14px">${esc(s.date)}</p>
+    <p class="eyebrow" style="margin-top:14px">${esc(s.date)}${s.edition === "extra" ? " · 臨時増刊" : ""}</p>
     <h1 style="font-family:var(--jp);font-size:28px;font-weight:600">${esc(s.title)}</h1>
     ${s.series ? `<p class="eyebrow">第${esc(s.series.episode)}回 / 全${esc(s.series.total)}回${s.series.episode === s.series.total ? " · 完結" : ""}</p>` : ""}
     ${serialNav}
@@ -233,7 +233,7 @@ function renderStory() {
     ${arcSVG(s.macroArc, whole ? -1 : page)}
     <div class="toolbar">
       <button id="mode">${whole ? '一頁ずつ読む' : '全頁まとめて読む'}</button>
-      <a class="btn" href="https://github.com/kitune2go/exit-cost-bot/blob/main/story-engine/archive/${esc(s.date.slice(0, 4))}/${esc(s.date)}.md">原稿（Markdown）</a>
+      <a class="btn" href="https://github.com/kitune2go/exit-cost-bot/blob/main/story-engine/archive/${esc(s.date.slice(0, 4))}/${esc(s.id || s.date)}.md">原稿（Markdown）</a>
     </div>
     ${exportPanel(s, related.length)}`;
   let body;

@@ -351,7 +351,7 @@ def continue_serial(date, previous):
 
 
 def latest_serial():
-    entries = load_json(INDEX, [])
+    entries = [e for e in load_json(INDEX, []) if not e.get("edition")]
     if not entries:
         return None
     latest = max(entries, key=lambda e: e["date"])
@@ -502,7 +502,7 @@ def publish(d: dict) -> dict:
     md = ARCHIVE / date[:4] / f"{date}.md"
     md.parent.mkdir(parents=True, exist_ok=True)
     md.write_text(to_markdown(rec), encoding="utf-8")
-    index = [e for e in load_json(INDEX, []) if e.get("date") != date]
+    index = [e for e in load_json(INDEX, []) if e.get("date") != date or e.get("edition")]
     index.append({"date": date, "title": rec["title"], "topic": rec["topic"], "genre": rec["seed"].get("genre", ""),
                   "pages": len(rec["pages"]), "question": rec["bible"].get("dramaticQuestion", "")})
     if rec.get("series"):
