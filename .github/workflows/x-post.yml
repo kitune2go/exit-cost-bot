@@ -2,51 +2,35 @@ name: x-daily-post
 
 on:
   schedule:
-    - cron: "43 11 * * *"   # 毎日 20:43（日本時間）
-  workflow_dispatch:         # 手動で今すぐ1回動かすボタン
-    inputs:
-      mode:
-        description: "post＝投稿する / diagnose＝投稿せずに認証だけ診断する"
-        type: choice
-        options: [post, diagnose]
-        default: post
+    - cron: "43 11 * * *"
+  workflow_dispatch:
 
 permissions:
-  contents: write            # 投稿済みの記録（state.json）を保存するため
+  contents: write
 
 concurrency:
-  group: x-daily-post
+  group: x-poster-manual-queue
   cancel-in-progress: false
 
 jobs:
-  post:
+  generate:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: x-poster
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install requests-oauthlib
-      - name: Post
-        env:
-          X_API_KEY: ${{ secrets.X_API_KEY }}
-          X_FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
-          X_API_SECRET: ${{ secrets.X_API_SECRET }}
-          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
-          X_ACCESS_SECRET: ${{ secrets.X_ACCESS_SECRET }}
-          BOT_MODE: ${{ inputs.mode == 'diagnose' && 'diagnose' || 'mixed' }}
-        run: python bot.py
-      - name: Save state
+      - name: Validate
+        run: python -m unittest discover -s x-poster -p 'test_manual_queue.py'
+      - name: Generate drafts (no X API)
+        run: python x-poster/manual_queue.py ledger
+      - name: Save queue
         run: |
           git config user.name "x-poster"
           git config user.email "x-poster@users.noreply.github.com"
-          git add state/state.json 2>/dev/null || true
-          git add state/x_cap.json 2>/dev/null || true
+          git add docs/queue/ledger.json
           if ! git diff --cached --quiet; then
-            git commit -m "x-poster: 投稿記録を更新"
+            git commit -m "x-poster: ledger manual drafts"
             git pull --rebase
             git push
           fi
