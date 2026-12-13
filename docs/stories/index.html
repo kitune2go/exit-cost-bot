@@ -44,6 +44,10 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--red)}
 .export-panel select{font:14px var(--jp);max-width:100%;padding:8px;background:var(--sheet);color:var(--ink);border:1px solid var(--line)}
 .export-panel p{font-size:12px;margin:7px 0 0;opacity:.8}
 .export-panel .toolbar{margin-top:8px}
+.share-panel textarea,.share-panel input{display:block;width:100%;font:14px/1.6 var(--jp);padding:8px;border:1px solid var(--line);background:var(--sheet);color:var(--ink);margin:6px 0;box-sizing:border-box}
+.share-panel textarea{resize:vertical}
+.share-panel a.btn{align-items:center}
+.share-panel h3{font:600 15px var(--jp);margin:12px 0 4px}
 details{margin-top:18px;border-top:1px solid var(--line);padding-top:10px}
 summary{font:11px var(--mono);letter-spacing:.25em;color:var(--red);cursor:pointer}
 .notes{font:12px/1.7 var(--mono)}
@@ -121,6 +125,27 @@ async function collectExportRecords(record, entries, scope, fetchRecord) {
   }
   return records;
 }
+
+function storyShareURL(record) {
+  return 'https://kitune2go.github.io/exit-cost-bot/stories/#' + encodeURIComponent(record.id || record.date);
+}
+function shortShareText(record) {
+  const cut = (s,n) => { const a = Array.from(String(s || '').replace(/\s+/g,' ').trim()); return a.length > n ? a.slice(0,n-1).join('') + '…' : a.join(''); };
+  const label = record.series ? '第' + record.series.episode + '/' + record.series.total + '回' : record.edition === 'extra' ? '臨時増刊' : '短編';
+  return '【日刊・物語生成機関】' + label + '\n『' + cut(record.title,35) + '』\n' + cut(record.pages[0]?.text,40) + '\n#AI小説';
+}
+function xIntentURL(record, text = shortShareText(record)) {
+  return 'https://x.com/intent/tweet?text=' + encodeURIComponent(text) + '&url=' + encodeURIComponent(storyShareURL(record));
+}
+function noteDraft(records, scope) {
+  if (!records.length) throw new Error('投稿する作品がありません');
+  const first = records[0], last = records[records.length-1], serial = first.series;
+  const label = serial ? (scope === 'series' ? '第1〜' + last.series.episode + '回' + (last.series.episode === serial.total ? '・完結' : '・掲載済み') : '第' + serial.episode + '回') : first.edition === 'extra' ? '臨時増刊' : '短編';
+  const title = first.title + '｜' + label;
+  const body = records.map(r => (r.series && scope === 'series' ? '第' + r.series.episode + '回（' + r.date + '）\n\n' : '') + r.pages.map(p=>p.text).join('\n\n')).join('\n\n――――――\n\n');
+  return {title, body: body + '\n\n――――――\n日刊・物語生成機関｜AIによる創作\n' + storyShareURL(first)};
+}
+
 // END EXPORT CORE
 
 function saveExportFile(text, mime, filename) {
@@ -170,6 +195,67 @@ function bindExport(s) {
     } finally {
       controls.forEach(b => b.disabled = false); scopeSelect.disabled = false;
     }
+  };
+}
+
+
+function sharePanel(s, count) {
+  return `<section class="export-panel share-panel" aria-label="SNS・note投稿">
+    <h3>外部へ投稿</h3>
+    <p>投稿内容を確認して、ご自身のアカウントから公開してください。</p>
+    <label for="x-draft">X用・作品紹介（編集可能）</label>
+    <textarea id="x-draft" rows="4">${esc(shortShareText(s))}</textarea>
+    <div class="toolbar">
+      <a class="btn" id="open-x" href="${esc(xIntentURL(s))}" target="_blank" rel="noopener noreferrer">Xで投稿画面を開く</a>
+      <button type="button" id="copy-x">X投稿文＋URLをコピー</button>
+    </div>
+    <h3>note用・本文記事</h3>
+    <label for="note-scope">記事に含める範囲</label>
+    <select id="note-scope"><option value="episode">${s.series ? '現在の回' : 'この作品'}</option>
+      ${s.series ? `<option value="series">連載全体（掲載済み${count}回）</option>` : ''}</select>
+    <button type="button" id="prepare-note">note原稿を用意</button>
+    <label for="note-title">記事タイトル</label>
+    <input id="note-title" type="text" value="">
+    <label for="note-body">記事本文</label>
+    <textarea id="note-body" rows="8"></textarea>
+    <div class="toolbar">
+      <button type="button" id="copy-note-title">タイトルをコピー</button>
+      <button type="button" id="copy-note-body">本文をコピー</button>
+      <a class="btn" href="https://note.com/new" target="_blank" rel="noopener noreferrer">note新規記事を開く</a>
+    </div>
+    <p>noteではタイトルと本文をそれぞれ貼り付けて公開してください。</p>
+    <p id="share-status" role="status" aria-live="polite"></p>
+  </section>`;
+}
+function bindShare(s) {
+  const q = selector => app.querySelector(selector);
+  const status = q('#share-status'), x = q('#x-draft'), openX = q('#open-x'), title = q('#note-title'), body = q('#note-body'), scope = q('#note-scope'), prepare = q('#prepare-note');
+  const setDraft = draft => { title.value = draft.title; body.value = draft.body; };
+  setDraft(noteDraft([s], 'episode'));
+  x.addEventListener('input', () => { openX.href = xIntentURL(s,x.value); });
+  async function copy(value) {
+    try {
+      if (!value.trim()) throw new Error('コピーする原稿がありません');
+      if (!navigator.clipboard?.writeText) throw new Error('手動選択してコピーしてください');
+      await navigator.clipboard.writeText(value); status.textContent = 'コピーしました。';
+    } catch(e) { status.textContent = 'コピーできませんでした：' + e.message; }
+  }
+  q('#copy-x').onclick = () => copy(x.value + '\n' + storyShareURL(s));
+  q('#copy-note-title').onclick = () => copy(title.value);
+  q('#copy-note-body').onclick = () => copy(body.value);
+  scope.onchange = () => {
+    if (scope.value === 'episode') { setDraft(noteDraft([s], 'episode')); status.textContent = '現在の回の原稿を用意しました。'; }
+    else { title.value = ''; body.value = ''; status.textContent = '「note原稿を用意」を押してください。'; }
+  };
+  prepare.onclick = async () => {
+    const selected = scope.value;
+    prepare.disabled = scope.disabled = true;
+    status.textContent = '原稿を取得中…';
+    try {
+      const records = await collectExportRecords(s,index,selected,date=>getJSON('data/' + encodeURIComponent(date) + '.json'));
+      setDraft(noteDraft(records,selected)); status.textContent = 'note原稿を用意しました。';
+    } catch(e) { status.textContent = '原稿を取得できませんでした：' + e.message; }
+    finally { prepare.disabled = scope.disabled = false; }
   };
 }
 
@@ -235,7 +321,8 @@ function renderStory() {
       <button id="mode">${whole ? '一頁ずつ読む' : '全頁まとめて読む'}</button>
       <a class="btn" href="https://github.com/kitune2go/exit-cost-bot/blob/main/story-engine/archive/${esc(s.date.slice(0, 4))}/${esc(s.id || s.date)}.md">原稿（Markdown）</a>
     </div>
-    ${exportPanel(s, related.length)}`;
+    ${exportPanel(s, related.length)}
+    ${sharePanel(s, related.length)}`;
   let body;
   if (whole) {
     body = s.pages.map((p, i) => `<div style="margin-top:28px"><div class="pagehead"><span>${i + 1} · ${esc(p.beat.beat)}</span><span>${esc(p.beat.targetEmotion)}</span></div><div class="prose">${prose(p.text)}</div></div>`).join('');
@@ -249,6 +336,7 @@ function renderStory() {
   }
   app.innerHTML = head + body + serialNav + notes(s);
   bindExport(s);
+  bindShare(s);
   document.querySelector('#mode').onclick = () => { whole = !whole; renderStory(); };
   const prev = document.querySelector('#prev'), next = document.querySelector('#next');
   if (prev) prev.onclick = () => { page--; renderStory(); scrollTo(0, 0); };
@@ -267,7 +355,7 @@ async function route() {
 }
 
 addEventListener('keydown', e => {
-  if (!story || whole || !location.hash) return;
+  if (!story || whole || !location.hash || e.target?.matches('input,textarea,select,button,[contenteditable]')) return;
   if (e.key === 'ArrowRight' && page < story.pages.length - 1) { page++; renderStory(); }
   if (e.key === 'ArrowLeft' && page > 0) { page--; renderStory(); }
 });
