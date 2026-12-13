@@ -1,0 +1,46 @@
+name: manual-generate-all
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/manual-generate-all.yml']
+permissions:
+  contents: write
+  models: read
+concurrency:
+  group: x-poster-manual-queue
+  cancel-in-progress: false
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate
+        run: python -m unittest discover -s x-poster -p 'test_manual_queue.py'
+      - name: Generate all missing daily drafts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: |
+          for bot in ledger kyo tariki; do
+            if python x-poster/manual_queue.py "$bot"; then
+              echo "- $bot: generation completed" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning title=Generation failed::$bot did not generate a draft"
+              echo "- $bot: FAILED (see log)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+      - name: Save queues
+        run: |
+          git config user.name "x-poster"
+          git config user.email "x-poster@users.noreply.github.com"
+          git add docs/queue/*.json
+          if ! git diff --cached --quiet; then
+            git commit -m "x-poster: generate all manual drafts"
+            git pull --rebase
+            git push
+          fi
