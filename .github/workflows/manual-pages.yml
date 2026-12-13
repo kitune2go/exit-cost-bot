@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths: ['docs/**', '.github/workflows/manual-pages.yml']
   workflow_run:
-    workflows: [x-daily-post, kyo-daily-post, tariki-daily-post, manual-generate-all]
+    workflows: [x-daily-post, kyo-daily-post, tariki-daily-post, manual-generate-all, daily-story]
     types: [completed]
     branches: [main]
   workflow_dispatch:
