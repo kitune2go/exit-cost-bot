@@ -65,5 +65,71 @@ class FakeRun(unittest.TestCase):
         self.assertEqual(ds.CALLS["n"], 5)  # 残り4頁＋点検だけ呼ぶ
 
 
+class SerialRun(unittest.TestCase):
+    def setUp(self):
+        ds.CALLS["n"] = 0
+        os.environ.pop("STORY_FAKE_QUOTA_AT", None)
+
+    def test_three_episode_continuity(self):
+        d = ds.advance(ds.start_serial("2000-01-01", "題材", "list", 6))
+        first = ds.to_record(d)
+        self.assertEqual(ds.CALLS["n"], 9)
+        self.assertEqual(first["series"]["total"], 3)
+        self.assertEqual(first["series"]["episode"], 1)
+        self.assertEqual(len(first["series"]["recaps"]), 1)
+        second = ds.continue_serial("2000-01-02", first)
+        self.assertEqual(second["bible"]["title"], first["title"])
+        self.assertEqual(second["discoveries"], first["discoveries"])
+        self.assertEqual(second["flags"], first["flags"])
+        self.assertIn(first["pages"][-1]["text"], second["previousTail"])
+        self.assertIn("全体の問いは閉じず", ds.serial_context(second))
+        ds.CALLS["n"] = 0
+        second = ds.to_record(ds.advance(second))
+        self.assertEqual(ds.CALLS["n"], 8)
+        self.assertEqual(second["series"]["offset"], 6)
+        self.assertEqual(len(second["series"]["recaps"]), 2)
+        self.assertEqual(len({f["id"] for f in second["flags"]}), len(second["flags"]))
+        self.assertEqual(second["flags"][-1]["plantedPage"], 7)
+        third = ds.continue_serial("2000-01-03", second)
+        self.assertIn("今回が最終回", ds.serial_context(third))
+        third = ds.to_record(ds.advance(third))
+        self.assertEqual(third["series"]["episode"], 3)
+        self.assertEqual(len(third["series"]["recaps"]), 3)
+        with self.assertRaises(ValueError):
+            ds.continue_serial("2000-01-04", third)
+
+    def test_serial_resume(self):
+        os.environ["STORY_FAKE_QUOTA_AT"] = "5"
+        d = ds.start_serial("2000-01-01", "題材", "list", 6)
+        try:
+            with self.assertRaises(ds.QuotaExhausted):
+                ds.advance(d)
+        finally:
+            os.environ.pop("STORY_FAKE_QUOTA_AT", None)
+        self.assertEqual(len(d["pages"]), 2)
+        self.assertEqual(d["series"]["episode"], 1)
+        ds.CALLS["n"] = 0
+        ds.advance(d)
+        self.assertEqual(ds.CALLS["n"], 5)
+        self.assertEqual(ds.to_record(d)["series"]["episode"], 1)
+
+    def test_published_serial_lookup_and_legacy(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.multiple(ds, DATA=root / "data", INDEX=root / "index.json",
+                                ARCHIVE=root / "archive", STATE=root / "state.json",
+                                DRAFT=root / "draft.json"):
+                ds.publish(ds.advance(ds.new_draft("2000-01-01", "旧作", "list", 3)))
+                self.assertIsNone(ds.latest_serial())
+                first = ds.publish(ds.advance(ds.start_serial("2000-01-02", "新作", "list", 3)))
+                self.assertEqual(ds.latest_serial()["date"], first["date"])
+                second = ds.publish(ds.advance(ds.continue_serial("2000-01-03", first)))
+                ds.publish(ds.advance(ds.continue_serial("2000-01-04", second)))
+                self.assertIsNone(ds.latest_serial())
+                self.assertEqual(len(ds.load_json(ds.INDEX, [])), 4)
+                self.assertEqual(ds.load_json(ds.STATE, {})["usedTopics"], ["旧作", "新作"])
+
+
 if __name__ == "__main__":
     unittest.main()
