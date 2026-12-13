@@ -2,7 +2,7 @@ const {readFileSync} = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const html = readFileSync('docs/stories/index.html', 'utf8');
-const core = html.split('// BEGIN EXPORT CORE')[1].split('// END EXPORT CORE')[0];
+const core = html.split('// BEGIN EXPORT CORE')[1].split('// END EXPORT CORE')[0].split('\n').slice(1).join('\n');
 const ctx = vm.createContext({});
 vm.runInContext(core,ctx);
 const {exportText,exportBundle,exportFilename,collectExportRecords} = ctx;
