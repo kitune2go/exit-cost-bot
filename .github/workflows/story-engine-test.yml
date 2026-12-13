@@ -3,7 +3,7 @@ on:
   pull_request:
     paths: ['story-engine/**', 'docs/stories/**', '.github/workflows/story-engine-test.yml']
   push:
-    branches: ['story-engine/serial-continuity', 'story-engine/export', 'story-engine/social-publishing']
+    branches: ['story-engine/serial-continuity', 'story-engine/export', 'story-engine/social-publishing', 'story-engine/banner-prompt']
     paths: ['story-engine/**', 'docs/stories/**', '.github/workflows/story-engine-test.yml']
 permissions:
   contents: read
