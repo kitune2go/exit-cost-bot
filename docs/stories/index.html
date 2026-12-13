@@ -115,7 +115,7 @@ const LIBRARY_PAGE_SIZE = 20;
 function entryId(e){return e.id||e.date}
 function validIndex(d){return Array.isArray(d)&&d.every(e=>e&&typeof e.title==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(e.date)&&typeof entryId(e)==="string"&&/^[A-Za-z0-9_-]+$/.test(entryId(e)))&&new Set(d.map(entryId)).size===d.length}
 function validStory(d,id){return d&&entryId(d)===id&&typeof d.title==="string"&&d.bible&&Array.isArray(d.macroArc)&&d.macroArc.every(b=>typeof b.intensity==="number")&&Array.isArray(d.pages)&&d.pages.length>0&&d.pages.every(p=>typeof p.text==="string"&&p.beat)}
-function serialInfo(e){return e.series?.id?{...e.series,title:e.title,key:"series:"+e.series.id}:e.collection?.id?{...e.collection,key:"collection:"+e.collection.id}:null}
+function serialInfo(e){return e.series?.id?{...e.series,title:e.title,key:"series:"+e.series.id}:e.collection?.id?{...e.collection,title:e.collection.title||e.title,key:"collection:"+e.collection.id}:null}
 function normalizeSearch(s){return String(s??"").normalize("NFKC").toLocaleLowerCase("ja")}
 function selectLibrary(entries,filters){
  const tokens=normalizeSearch(filters.q).trim().split(/\s+/).filter(Boolean);
@@ -443,7 +443,7 @@ function bindBanner(s) {
 function entryLink(e){return '#'+encodeURIComponent(entryId(e));}
 function entryHTML(e, nested=false){
  const s=serialInfo(e);
- return '<a class="entry" href="'+entryLink(e)+'"><div class="d">'+esc(e.date)+(e.edition==='extra'?' · 臨時増刊':'')+' · '+esc(e.pages)+'頁'+(e.genre?' · '+esc(e.genre):'')+'</div><div class="t">'+(nested&&s?'第'+esc(s.episode)+'回　':'')+esc(e.title)+'</div><div class="q">'+esc(e.topic||'自動着想')+'</div></a>';
+ return '<a class="entry" href="'+entryLink(e)+'"><div class="d">'+esc(e.date)+(e.edition==='extra'?' · 臨時増刊':'')+' · '+esc(e.pages)+'頁'+(e.genre?' · '+esc(e.genre):'')+'</div><div class="t">'+(nested&&s&&!e.title.includes('第'+s.episode+'回')?'第'+esc(s.episode)+'回　':'')+esc(e.title)+'</div><div class="q">'+esc(e.topic||'自動着想')+'</div></a>';
 }
 function selectOptions(values,selected,all){
  return '<option value="">'+esc(all)+'</option>'+values.map(v=>'<option value="'+esc(v)+'"'+(v===selected?' selected':'')+'>'+esc(v)+'</option>').join('');
