@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f4ebd9">
+<title>日刊 物語生成機関</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+JP:wght@400;600&family=Cormorant+Garamond:ital,wght@0,500;1,500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+:root{--paper:#f4ebd9;--sheet:#fbf6e8;--ink:#1c1814;--red:#b8302c;--blue:#2c3a7a;--line:rgba(28,24,20,.22);
+  --jp:'Noto Serif JP',serif;--disp:'Cormorant Garamond','Noto Serif JP',serif;--mono:'JetBrains Mono',ui-monospace,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.8 var(--jp);font-feature-settings:"palt";
+  background-image:radial-gradient(circle at 1px 1px,rgba(28,24,20,.05) 1px,transparent 0);background-size:24px 24px}
+a{color:inherit}
+main{max-width:780px;margin:auto;padding:28px 16px 64px}
+.eyebrow{font:11px var(--mono);letter-spacing:.3em;color:var(--red);margin:0}
+h1{font:500 40px/1.1 var(--disp);margin:6px 0 4px}
+.sub{font:11px var(--mono);opacity:.6;margin:0}
+.sheet{background:var(--sheet);border:2px solid var(--ink);box-shadow:6px 6px 0 rgba(28,24,20,.15);margin-top:22px}
+.sheet>.inner{border:1px solid var(--line);margin:6px;padding:22px 20px}
+.entry{display:block;text-decoration:none;padding:14px 0;border-bottom:1px solid var(--line)}
+.entry:last-child{border-bottom:0}
+.entry .d{font:11px var(--mono);color:var(--red);letter-spacing:.15em}
+.entry .t{font:600 20px/1.4 var(--jp);margin:2px 0}
+.entry .q{font-size:13px;opacity:.7}
+.entry:hover .t{color:var(--red)}
+.empty{font:13px var(--mono);opacity:.55;text-align:center;padding:40px 0}
+.meta{font:11px var(--mono);opacity:.7;display:flex;gap:12px;flex-wrap:wrap;margin:8px 0 0}
+.question{font-style:italic;color:var(--red);margin:12px 0 0}
+.pagehead{font:11px var(--mono);letter-spacing:.2em;color:var(--red);display:flex;justify-content:space-between;
+  flex-wrap:wrap;gap:6px;border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:18px}
+.prose p{text-indent:1em;margin:0 0 1.1em;line-height:2.05;letter-spacing:.04em;font-size:17px}
+nav.pager{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:22px}
+button,.btn{font:12px var(--mono);border:1px solid var(--line);background:transparent;color:var(--ink);padding:10px 14px;
+  cursor:pointer;min-height:42px;text-decoration:none;display:inline-flex;align-items:center}
+button.primary{background:var(--ink);color:var(--sheet);border-color:var(--ink)}
+button:disabled{opacity:.3;cursor:default}
+button:focus-visible,a:focus-visible{outline:2px solid var(--red)}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+details{margin-top:18px;border-top:1px solid var(--line);padding-top:10px}
+summary{font:11px var(--mono);letter-spacing:.25em;color:var(--red);cursor:pointer}
+.notes{font:12px/1.7 var(--mono)}
+.notes h3{font:11px var(--mono);letter-spacing:.2em;color:var(--red);margin:16px 0 6px}
+.char{border-left:2px solid var(--red);padding-left:10px;margin:8px 0}
+.char b{font:600 15px var(--jp)}
+.flag{margin:4px 0}.flag.done{opacity:.45;text-decoration:line-through}
+.issue{border-left:3px solid var(--red);padding-left:8px;margin:6px 0}
+.issue.medium{border-color:#c4853e}.issue.low{border-color:#5a7a4a}
+svg.arc{width:100%;height:110px;display:block;margin-top:6px}
+.dot{fill:var(--blue)}.dot.cur{fill:var(--red);stroke:var(--ink)}
+.back{font:12px var(--mono);opacity:.7;text-decoration:none}
+footer{font:10px var(--mono);opacity:.45;text-align:center;margin-top:26px}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">DAILY MANUSCRIPT · 日刊</p>
+    <h1>物語生成機関</h1>
+    <p class="sub">毎朝一本、題材から聖典 → 感情の弧 → 一頁ずつ書き下ろす短編</p>
+  </header>
+  <div id="app" class="sheet"><div class="inner"><p class="empty">読み込み中…</p></div></div>
+  <footer>AIによる自動生成の創作です。登場人物・団体はすべて架空です。</footer>
+</main>
+<script>
+const app = document.querySelector('#app .inner');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const CAT = {object:'物体', relation:'関係', world:'世界', debt:'負債'};
+const SEV = {high:'重大', medium:'中', low:'軽微'};
+let index = [], story = null, page = 0, whole = false;
+
+async function getJSON(url) {
+  const r = await fetch(url, {cache: 'no-store'});
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+function renderList() {
+  document.title = '日刊 物語生成機関';
+  if (!index.length) { app.innerHTML = '<p class="empty">まだ一本もありません。最初の物語は翌朝に届きます。</p>'; return; }
+  app.innerHTML = '<p class="eyebrow">BACK NUMBERS · ' + index.length + '本</p>' + index.map(e => `
+    <a class="entry" href="#${esc(e.date)}">
+      <div class="d">${esc(e.date)} · ${esc(e.pages)}頁${e.genre ? ' · ' + esc(e.genre) : ''}</div>
+      <div class="t">${esc(e.title)}</div>
+      <div class="q">${e.topic ? '題材：' + esc(e.topic) : '題材：自動着想'}</div>
+    </a>`).join('');
+}
+
+function arcSVG(arc, cur) {
+  const W = 600, H = 110, px = 24, py = 14, n = arc.length;
+  const x = i => px + (n === 1 ? 0 : i * (W - 2 * px) / (n - 1));
+  const y = v => H - py - v * (H - 2 * py);
+  const pts = arc.map((b, i) => `${x(i)},${y(b.intensity)}`).join(' ');
+  return `<svg class="arc" viewBox="0 0 ${W} ${H}" role="img" aria-label="感情強度の弧">
+    <line x1="${px}" x2="${W - px}" y1="${H - py}" y2="${H - py}" stroke="rgba(28,24,20,.25)"/>
+    <polyline points="${pts}" fill="none" stroke="#2c3a7a" stroke-width="2"/>
+    ${arc.map((b, i) => `<circle class="dot${i === cur ? ' cur' : ''}" cx="${x(i)}" cy="${y(b.intensity)}" r="${i === cur ? 6 : 4}"><title>${i + 1}頁 ${esc(b.beat)} ${esc(b.targetEmotion)} ${b.intensity.toFixed(2)}</title></circle>`).join('')}
+  </svg>`;
+}
+
+function prose(text) {
+  return text.split('\n').filter(s => s.trim()).map(p => `<p>${esc(p)}</p>`).join('');
+}
+
+function notes(s) {
+  const b = s.bible, c = s.consistency || {};
+  const chars = (b.characters || []).map(ch => `<div class="char"><b>${esc(ch.name)}</b> <span style="opacity:.6">${esc(ch.role)}</span><br>
+    want ${esc(ch.want)}<br>need ${esc(ch.need)}<br>flaw ${esc(ch.flaw)}</div>`).join('');
+  const flags = (s.flags || []).map(f => `<div class="flag${f.paidPage ? ' done' : ''}">${f.paidPage ? f.plantedPage + '→' + f.paidPage + '頁' : '↑' + f.plantedPage + '頁'}
+    [${CAT[f.category] || esc(f.category)}] ${esc(f.text)}</div>`).join('') || '<div>なし</div>';
+  const issues = (c.issues || []).map(i => `<div class="issue ${esc(i.severity)}">${SEV[i.severity] || ''} ${esc(i.description)}</div>`).join('') || '<div>指摘なし</div>';
+  const styles = (b.styleSamples || [b.styleSample]).map((t, i) => `<div>${i ? '+' + i : '原'}「${esc(t)}」</div>`).join('');
+  return `<details><summary>ENGINE · 制作の裏側</summary><div class="notes">
+    <h3>世界</h3><div>${esc(b.world?.setting)}／${esc(b.world?.era)}<br>${esc(b.world?.rules)}</div>
+    <h3>登場人物</h3>${chars}
+    <h3>伏線</h3>${flags}
+    <h3>文体見本</h3>${styles}
+    <h3>整合性点検</h3><div>${esc(c.overallAssessment)}</div>${issues}
+    <h3>出発点</h3><div>${esc(s.seed?.genre)}／${esc(s.seed?.tone)}<br>主題：${esc(s.seed?.themes)}</div>
+  </div></details>`;
+}
+
+function renderStory() {
+  const s = story, n = s.pages.length;
+  document.title = s.title + '｜日刊 物語生成機関';
+  const head = `<a class="back" href="#">← バックナンバー</a>
+    <p class="eyebrow" style="margin-top:14px">${esc(s.date)}</p>
+    <h1 style="font-family:var(--jp);font-size:28px;font-weight:600">${esc(s.title)}</h1>
+    <div class="meta"><span>題材：${esc(s.topic || '自動着想')}</span><span>${n}頁</span></div>
+    <p class="question">問い：${esc(s.bible.dramaticQuestion)}</p>
+    ${arcSVG(s.macroArc, whole ? -1 : page)}
+    <div class="toolbar">
+      <button id="mode">${whole ? '一頁ずつ読む' : '全頁まとめて読む'}</button>
+      <a class="btn" href="https://github.com/kitune2go/exit-cost-bot/blob/main/story-engine/archive/${esc(s.date.slice(0, 4))}/${esc(s.date)}.md">原稿（Markdown）</a>
+    </div>`;
+  let body;
+  if (whole) {
+    body = s.pages.map((p, i) => `<div style="margin-top:28px"><div class="pagehead"><span>${i + 1} · ${esc(p.beat.beat)}</span><span>${esc(p.beat.targetEmotion)}</span></div><div class="prose">${prose(p.text)}</div></div>`).join('');
+  } else {
+    const p = s.pages[page];
+    body = `<div style="margin-top:26px"><div class="pagehead"><span>PAGE ${String(page + 1).padStart(2, '0')} · ${esc(p.beat.beat)}</span>
+      <span>${esc(p.beat.targetEmotion)} / ${esc(p.beat.eventType)}</span></div><div class="prose">${prose(p.text)}</div></div>
+      <nav class="pager"><button id="prev" ${page === 0 ? 'disabled' : ''}>← 前頁</button>
+      <span style="font:12px var(--mono);opacity:.6">${page + 1} / ${n}</span>
+      <button id="next" class="primary" ${page === n - 1 ? 'disabled' : ''}>次頁 →</button></nav>`;
+  }
+  app.innerHTML = head + body + notes(s);
+  document.querySelector('#mode').onclick = () => { whole = !whole; renderStory(); };
+  const prev = document.querySelector('#prev'), next = document.querySelector('#next');
+  if (prev) prev.onclick = () => { page--; renderStory(); scrollTo(0, 0); };
+  if (next) next.onclick = () => { page++; renderStory(); scrollTo(0, 0); };
+}
+
+async function route() {
+  const date = decodeURIComponent(location.hash.slice(1));
+  try {
+    if (!date) { renderList(); return; }
+    story = await getJSON('data/' + encodeURIComponent(date) + '.json');
+    page = 0; whole = false; renderStory(); scrollTo(0, 0);
+  } catch (e) {
+    app.innerHTML = '<p class="empty">読み込めませんでした（' + esc(e.message) + '）。<a href="#">一覧へ</a></p>';
+  }
+}
+
+addEventListener('keydown', e => {
+  if (!story || whole || !location.hash) return;
+  if (e.key === 'ArrowRight' && page < story.pages.length - 1) { page++; renderStory(); }
+  if (e.key === 'ArrowLeft' && page > 0) { page--; renderStory(); }
+});
+addEventListener('hashchange', route);
+getJSON('index.json').then(d => { index = Array.isArray(d) ? d : []; }).catch(() => { index = []; }).finally(route);
+</script>
+</body>
+</html>

@@ -101,3 +101,6 @@ EXIT COSTは、入力された対象を最初から「支配」と決めつけ�
 ## License
 
 MIT
+
+## 日刊 物語生成機関
+毎朝1本、題材から短編を書いて `docs/stories/` に公開し、原稿を `story-engine/archive/` に残します。使い方は [story-engine/README.md](story-engine/README.md)。

@@ -1,0 +1,64 @@
+name: daily-story
+
+# 毎朝 6:37（日本時間）に短編を1本書いて残す。Actions の開始は遅れることがあります。
+# 18:13 は再開便：Gemini 無料枠は 17:00（日本時間、夏は16:00）に回復するので、
+# 朝に枠切れで止まった書きかけがあれば続きを書く。書き終わっていれば AI を呼ばずに終わる。
+on:
+  schedule:
+    - cron: "37 21 * * *"
+    - cron: "13 9 * * *"
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "今日の題材（空なら themes.txt の次、尽きたら自動）"
+        required: false
+        default: ""
+      pages:
+        description: "頁数（3〜12）"
+        required: false
+        default: "6"
+      force:
+        description: "今日の分を書き直す"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ['.github/workflows/daily-story.yml']
+
+permissions:
+  contents: write
+  models: read
+
+concurrency:
+  group: x-poster-manual-queue
+  cancel-in-progress: false
+
+jobs:
+  write:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate
+        run: python -m unittest discover -s story-engine -p 'test_daily_story.py'
+      - name: Write today's story
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          STORY_TOPIC: ${{ github.event.inputs.topic }}
+          STORY_PAGES: ${{ github.event.inputs.pages }}
+          STORY_FORCE: ${{ github.event.inputs.force == 'true' && '1' || '' }}
+        run: python story-engine/daily_story.py
+      - name: Save
+        run: |
+          git config user.name "story-engine"
+          git config user.email "story-engine@users.noreply.github.com"
+          git add -A docs/stories story-engine
+          if ! git diff --cached --quiet; then
+            git commit -m "story-engine: daily story"
+            git pull --rebase
+            git push
+          fi
