@@ -1,4 +1,21 @@
-# x-poster（X 自動投稿）
+# x-poster（手動投稿デスク）
+
+3本の bot の原稿生成は従来どおり自動、X への送信だけ手動になりました。定期 Actions は X API キーを渡さず、`manual_queue.py` で原稿を生成し、`docs/queue/` の日付別データへ保存します。X の月間上限で原稿生成が止まることはありません。
+
+- 投稿画面（Pages 公開後）：https://kitune2go.github.io/exit-cost-bot/
+- 京言葉 12:17、他力選曲 16:29、片道会計 20:43（日本時間、Actions の開始は遅れる場合あり）。
+- Actions の各 `Run workflow` で当日の生成を手動実行できます。生成済みの原稿は上書きしません。候補なしの日は再実行できます。
+- 親投稿は「Xで投稿」で本文を入力した投稿画面へ。返信は個別コピーし、X上で直前の投稿へ手動返信します。
+- 投稿済みチェックは端末のブラウザにのみ記録します。X APIで実際の投稿を確認しません。
+- 過去の実投稿記録は変更しません。新規原稿は未投稿でも生成済みとして選曲・ニュースの再選択を避け、警句の順番を進めます。公開リポジトリとPagesの原稿は誰でも閲覧可能です。
+- Pages 初回設定：Settings → Pages → Build and deployment → Source → GitHub Actions。設定後に Actions → manual-posting-pages → Run workflow で初回公開できます。以降は各原稿生成の成功後に自動公開します。
+- Gemini / YouTube のキーは従来どおり Actions Secrets に置きます。X API の4キーはこの運用では不要です。古い Python の直接実行は旧投稿機能を残していますが、定期 Actions からは呼びません。
+- 旧運用へ戻す場合、原稿として予約済みの素材と投稿履歴が別管理であることに注意してください。
+
+---
+
+## 旧X自動投稿方式（履歴・参考、現在のActionsには適用されません）
+
 
 EXIT COST 本体（Webアプリ）とは独立した、X への1日1回の自動投稿です。AI は使いません。GitHub Actions だけで動くので、サーバーは不要です。
 
