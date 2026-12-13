@@ -39,6 +39,11 @@ button.primary{background:var(--ink);color:var(--sheet);border-color:var(--ink)}
 button:disabled{opacity:.3;cursor:default}
 button:focus-visible,a:focus-visible{outline:2px solid var(--red)}
 .toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.export-panel{margin:14px 0;padding:10px;border:1px solid var(--line)}
+.export-panel label{display:block;font:12px var(--mono);margin-bottom:5px}
+.export-panel select{font:14px var(--jp);max-width:100%;padding:8px;background:var(--sheet);color:var(--ink);border:1px solid var(--line)}
+.export-panel p{font-size:12px;margin:7px 0 0;opacity:.8}
+.export-panel .toolbar{margin-top:8px}
 details{margin-top:18px;border-top:1px solid var(--line);padding-top:10px}
 summary{font:11px var(--mono);letter-spacing:.25em;color:var(--red);cursor:pointer}
 .notes{font:12px/1.7 var(--mono)}
@@ -75,6 +80,97 @@ async function getJSON(url) {
   const r = await fetch(url, {cache: 'no-store'});
   if (!r.ok) throw new Error(r.status);
   return r.json();
+}
+
+// BEGIN EXPORT CORE (also exercised by the Node test)
+function exportText(records, markdown = false) {
+  if (!records.length) throw new Error('出力できる原稿がありません');
+  const first = records[0], serial = first.series;
+  const lines = [markdown ? '# ' + first.title : first.title];
+  if (serial) lines.push('連載：全' + serial.total + '回中 ' + records.length + '回分');
+  for (const r of records) {
+    if (r.series) lines.push('', (markdown ? '## ' : '') + '第' + r.series.episode + '回（' + r.date + '）');
+    else lines.push('', r.date);
+    for (let i = 0; i < r.pages.length; i++) {
+      lines.push('', ...(markdown ? ['### ' + (i + 1) + '　' + (r.pages[i].beat?.beat || ''), ''] : []), r.pages[i].text);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+function exportBundle(records, scope) {
+  if (!records.length) throw new Error('出力できる原稿がありません');
+  if (scope === 'episode') return records[0];
+  const first = records[0], total = first.series.total;
+  const published = records.map(r => r.series.episode);
+  return {schemaVersion: 1, format: 'daily-story-series', seriesId: first.series.id,
+    title: first.title, total, published, complete: published.length === total && published.every((n,i) => n === i+1),
+    episodes: records};
+}
+function exportFilename(record, scope, extension) {
+  const title = String(record.title || 'story').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 70);
+  return title + '_' + (scope === 'series' ? record.series.id + '_連載' : record.date + (record.series ? '_第' + record.series.episode + '回' : '')) + '.' + extension;
+}
+async function collectExportRecords(record, entries, scope, fetchRecord) {
+  if (scope !== 'series' || !record.series) return [record];
+  const selected = entries.filter(e => e.series?.id === record.series.id)
+    .sort((a,b) => a.series.episode-b.series.episode);
+  if (!selected.length || !selected.some(e => e.date === record.date)) throw new Error('連載一覧を取得できません。ページを再読み込みしてください');
+  const records = await Promise.all(selected.map(e => e.date === record.date ? record : fetchRecord(e.date)));
+  if (!records.every((r,i) => r.series?.id === record.series.id && r.series.episode === i+1 && r.series.total === record.series.total && Array.isArray(r.pages) && r.pages.length)) {
+    throw new Error('連載データに欠落または不整合があります');
+  }
+  return records;
+}
+// END EXPORT CORE
+
+function saveExportFile(text, mime, filename) {
+  const url = URL.createObjectURL(new Blob([text], {type: mime + ';charset=utf-8'}));
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+function exportPanel(s, count) {
+  return `<section class="export-panel" aria-label="原稿の出力">
+    <label for="export-scope">原稿・制作データの出力</label>
+    <select id="export-scope"><option value="episode">${s.series ? '現在の回' : 'この作品'}</option>
+      ${s.series ? `<option value="series" selected>連載全体（掲載済み${count}回）</option>` : ''}</select>
+    <div class="toolbar">
+      <button type="button" data-export="txt">TXT保存</button>
+      <button type="button" data-export="md">Markdown保存</button>
+      <button type="button" data-export="json">JSON保存</button>
+      <button type="button" data-export="copy">本文をコピー</button>
+    </div>
+    <p id="export-status" role="status" aria-live="polite">TXT・Markdownは本文用、JSONは設定・伏線・制作記録を含みます。</p>
+  </section>`;
+}
+function bindExport(s) {
+  const status = document.querySelector('#export-status');
+  const controls = [...document.querySelectorAll('[data-export]')];
+  const scopeSelect = document.querySelector('#export-scope');
+  for (const btn of controls) btn.onclick = async () => {
+    const scope = scopeSelect.value, format = btn.dataset.export;
+    controls.forEach(b => b.disabled = true); scopeSelect.disabled = true;
+    status.textContent = '原稿を取得中…';
+    try {
+      const records = await collectExportRecords(s, index, scope, date => getJSON('data/' + encodeURIComponent(date) + '.json'));
+      if (format === 'copy') {
+        const content = exportText(records);
+        if (!navigator.clipboard?.writeText) throw new Error('コピー非対応のためTXT保存をご利用ください');
+        await navigator.clipboard.writeText(content);
+        status.textContent = '本文をコピーしました。';
+      } else {
+        const json = format === 'json', md = format === 'md';
+        const content = json ? JSON.stringify(exportBundle(records, scope), null, 2) + '\n' : exportText(records, md);
+        saveExportFile(content, json ? 'application/json' : md ? 'text/markdown' : 'text/plain', exportFilename(records[0], scope, format));
+        status.textContent = '保存を開始しました。端末のダウンロード先をご確認ください。';
+      }
+    } catch (e) {
+      status.textContent = '出力できませんでした：' + e.message;
+    } finally {
+      controls.forEach(b => b.disabled = false); scopeSelect.disabled = false;
+    }
+  };
 }
 
 function renderList() {
@@ -138,7 +234,8 @@ function renderStory() {
     <div class="toolbar">
       <button id="mode">${whole ? '一頁ずつ読む' : '全頁まとめて読む'}</button>
       <a class="btn" href="https://github.com/kitune2go/exit-cost-bot/blob/main/story-engine/archive/${esc(s.date.slice(0, 4))}/${esc(s.date)}.md">原稿（Markdown）</a>
-    </div>`;
+    </div>
+    ${exportPanel(s, related.length)}`;
   let body;
   if (whole) {
     body = s.pages.map((p, i) => `<div style="margin-top:28px"><div class="pagehead"><span>${i + 1} · ${esc(p.beat.beat)}</span><span>${esc(p.beat.targetEmotion)}</span></div><div class="prose">${prose(p.text)}</div></div>`).join('');
@@ -151,6 +248,7 @@ function renderStory() {
       <button id="next" class="primary" ${page === n - 1 ? 'disabled' : ''}>次頁 →</button></nav>`;
   }
   app.innerHTML = head + body + serialNav + notes(s);
+  bindExport(s);
   document.querySelector('#mode').onclick = () => { whole = !whole; renderStory(); };
   const prev = document.querySelector('#prev'), next = document.querySelector('#next');
   if (prev) prev.onclick = () => { page--; renderStory(); scrollTo(0, 0); };

@@ -1,0 +1,28 @@
+const {readFileSync} = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const html = readFileSync('docs/stories/index.html', 'utf8');
+const core = html.split('// BEGIN EXPORT CORE')[1].split('// END EXPORT CORE')[0].split('\n').slice(1).join('\n');
+const ctx = vm.createContext({});
+vm.runInContext(core,ctx);
+const {exportText,exportBundle,exportFilename,collectExportRecords} = ctx;
+(async () => {
+  const make = (episode, text) => ({title:"作品", date:"2026-12-"+(12+episode),series:{id:"serial-1",episode,total:3},pages:[{text,beat:{beat:"場面"}}],bible:{world:"世界"},flags:[{id:"f1"}]});
+  const a=make(1,"第一章の原文"), b=make(2,"第二章の原文"), c=make(3,"第三章の原文");
+  const entries=[c,b,a].map(r=>({date:r.date,series:r.series}));
+  const all=await collectExportRecords(b,entries,"series",async date=>[a,b,c].find(r=>r.date===date));
+  assert.equal(all.map(r=>r.series.episode).join(","),"1,2,3");
+  assert.ok(exportText(all).indexOf(a.pages[0].text)<exportText(all).indexOf(c.pages[0].text));
+  assert.ok(exportText(all,true).includes("## 第2回"));
+  assert.equal(exportBundle(all,"series").complete,true);
+  assert.equal(exportBundle([a,b],"series").complete,false);
+  assert.equal(exportBundle([b],"episode"),b);
+  assert.ok(exportFilename(b,"episode","json").endsWith("_第2回.json"));
+  const legacy={title:"旧作",date:"2026-12-13",pages:[{text:"旧原稿"}]};
+  assert.ok(exportText([legacy]).includes("旧原稿"));
+  assert.equal((await collectExportRecords(legacy,[],"episode",null))[0],legacy);
+  await assert.rejects(collectExportRecords(c,[entries[0],entries[2]],"series",async()=>a));
+  await assert.rejects(collectExportRecords(b,entries,"series",async()=>{throw Error("network")}));
+  assert.ok(exportText([a,b]).includes("全3回中 2回分"));
+  console.log("12 export assertions passed");
+})().catch(e=>{console.error(e);process.exitCode=1});
