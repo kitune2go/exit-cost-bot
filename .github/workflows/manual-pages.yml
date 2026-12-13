@@ -3,9 +3,13 @@ name: manual-posting-pages
 on:
   push:
     branches: [main]
-    paths: ['docs/**', '.github/workflows/manual-pages.yml']
+    paths:
+      - 'docs/**'
+      - '!docs/stories/index.json'
+      - '!docs/stories/data/**'
+      - '.github/workflows/manual-pages.yml'
   workflow_run:
-    workflows: [x-daily-post, kyo-daily-post, tariki-daily-post, manual-generate-all, daily-story]
+    workflows: [x-daily-post, kyo-daily-post, tariki-daily-post, manual-generate-all]
     types: [completed]
     branches: [main]
   workflow_dispatch:
