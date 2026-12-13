@@ -312,16 +312,90 @@ def new_draft(date: str, topic: str | None, source: str, n_pages: int) -> dict:
             "summary": "", "styles": [], "consistency": None, "startedAt": datetime.now(JST).isoformat(timespec="seconds")}
 
 
+def serial_context(d: dict) -> str:
+    series = d.get("series")
+    if not series:
+        return ""
+    ep, total = series["episode"], series["total"]
+    return ("\n== 連載全体の構成と過去の記録 ==\n"
+            + json.dumps({"episode": ep, "total": total, "plan": series["plan"],
+                          "previousRecaps": series.get("recaps", []),
+                          "currentGoal": series["plan"][ep - 1]}, ensure_ascii=False)
+            + "\n既出設定・人物の状態を継承する。予定は確定事実ではない。"
+            + "\n" + ("今回が最終回。全体の中心的問いを閉じ、重要な伏線を回収する。"
+                       if ep == total else "今回は途中の一章。小さな区切りは作るが、全体の問いは閉じず次回に接続する。"))
+
+
+def start_serial(date, topic, source, n_pages):
+    d = new_draft(date, topic, source, n_pages)
+    d["serialRequested"] = True
+    return d
+
+
+def continue_serial(date, previous):
+    import copy
+    old = previous["series"]
+    if old["episode"] >= old["total"]:
+        raise ValueError("完結済みの作品は続行できません")
+    d = new_draft(date, previous["topic"], previous["topicSource"], old["pagesPerEpisode"])
+    d["series"] = {**copy.deepcopy(old), "episode": old["episode"] + 1,
+                   "offset": old["offset"] + len(previous["pages"]),
+                   "previousDate": previous["date"]}
+    d["bible"] = copy.deepcopy(previous["bible"])
+    d["styles"] = d["bible"].pop("styleSamples", [])
+    d["discoveries"] = copy.deepcopy(previous["discoveries"])
+    d["flags"] = copy.deepcopy(previous["flags"])
+    d["summary"] = previous.get("summary", "")
+    d["previousTail"] = "\n\n".join(p["text"] for p in previous["pages"][-2:])
+    return d
+
+
+def latest_serial():
+    entries = load_json(INDEX, [])
+    if not entries:
+        return None
+    latest = max(entries, key=lambda e: e["date"])
+    if not latest.get("series"):
+        return None
+    previous = load_json(DATA / f"{latest['date']}.json", None)
+    if not previous or not previous.get("series"):
+        raise RuntimeError("連載の前回原稿が見つかりません。新規作成せず停止します")
+    meta = previous["series"]
+    return previous if meta["episode"] < meta["total"] else None
+
+
 def advance(d: dict, save=lambda d: None) -> dict:
     """draft を1手ずつ進める。各手の後で save を呼ぶので、途中で止まっても続きから書ける。"""
     n = d["nPages"]
     if not d["bible"]:
         print(f"[story] 題材: {d['topic'] or '(自動)'} / {n}頁")
-        d["bible"] = ask(bible_prompt(d["topic"]), 0.9, fake=FAKE_BIBLE)
+        prompt = bible_prompt(d["topic"])
+        fake = FAKE_BIBLE
+        if d.get("serialRequested"):
+            prompt = prompt.replace("短編小説", "3〜7回の日刊連載小説")
+            prompt += ("\n連載の長さを題材に応じて3〜7回から決定し、全体の結末まで計画する。"
+                       "上記JSONに serialPlan (各回の役割・事件・人物変化・回収予定を示す文字列の配列、3〜7要素) を追加。"
+                       "1回目で全体を完結させない。")
+            fake = {**FAKE_BIBLE, "serialPlan": ["導入", "展開", "結末"]}
+        d["bible"] = ask(prompt, 0.9, fake=fake)
+        if d.get("serialRequested"):
+            plan = d["bible"].get("serialPlan")
+            if not isinstance(plan, list) or not 3 <= len(plan) <= 7 or not all(isinstance(p, str) and p.strip() for p in plan):
+                d["bible"] = None
+                raise RuntimeError("連載構成 serialPlan が不正（3〜7回の文字列が必要）")
+            d["series"] = {"id": d["date"], "episode": 1, "total": len(plan), "plan": plan,
+                           "offset": 0, "pagesPerEpisode": n, "recaps": [], "previousDate": None}
         d["styles"] = [d["bible"]["styleSample"]] if d["bible"].get("styleSample") else []
         save(d)
     if not d["arc"]:
-        arc = (ask(beats_prompt(d["bible"], n), 0.7, fake=_fake_beats(n)).get("macroArc") or [])
+        prompt = beats_prompt(d["bible"], n)
+        if d.get("series"):
+            prompt = prompt.replace("短編のビートシート", "今回の章のビートシート")
+            prompt += serial_context(d) + "\nこれまでの要約: " + d["summary"]
+            prompt += "\n直前原文: " + d.get("previousTail", "")
+            prompt += "\n確定事実: " + json.dumps(d["discoveries"], ensure_ascii=False)
+            prompt += "\n伏線: " + json.dumps(d["flags"], ensure_ascii=False)
+        arc = (ask(prompt, 0.7, fake=_fake_beats(n)).get("macroArc") or [])
         if len(arc) < n:
             raise RuntimeError(f"ビートが{len(arc)}個しかありません")
         d["arc"] = [{**b, "page": i + 1, "intensity": clamp(b.get("intensity"))} for i, b in enumerate(arc[:n])]
@@ -330,8 +404,21 @@ def advance(d: dict, save=lambda d: None) -> dict:
         i = len(d["pages"])
         beat = d["arc"][i]
         print(f"[story] {i + 1}頁: {beat.get('beat')} / {beat.get('targetEmotion')}")
-        r = ask(page_prompt(d["bible"], d["styles"], beat, i + 1, n, d["pages"][-1]["text"] if d["pages"] else "",
-                            d["summary"], d["discoveries"], d["flags"]), 0.9, fake=_fake_page(i + 1))
+        series = d.get("series")
+        offset = series["offset"] if series else 0
+        global_page = offset + i + 1
+        previous_text = d["pages"][-1]["text"] if d["pages"] else d.get("previousTail", "")
+        prompt = page_prompt(d["bible"], d["styles"], beat, i + 1, n, previous_text,
+                             d["summary"], d["discoveries"], d["flags"])
+        if series:
+            prompt = prompt.replace("短編（", "連載の今回分（")
+            if series["episode"] < series["total"]:
+                prompt = prompt.replace("最終頁なので、中心的問いに答えて物語を閉じる。", "今回の最終頁。次回へ接続し、全体は完結させない。")
+            prompt += serial_context(d)
+            prompt += f"\n全体通算頁: {global_page}。既存の伏線ID・通算頁を維持する。"
+            if i + 1 == n:
+                prompt += "\nJSONに episodeRecap を追加。今回の出来事・人物の状態/知識・時刻と場所・未解決事項を400〜700字で記録する。"
+        r = ask(prompt, 0.9, fake=_fake_page(i + 1))
         text = (r.get("pageText") or "").strip()
         if not text:
             raise RuntimeError(f"{i + 1}頁の本文が空でした")
@@ -340,22 +427,30 @@ def advance(d: dict, save=lambda d: None) -> dict:
         for j, f in enumerate(r.get("foreshadowPlanted") or []):
             f = f if isinstance(f, dict) else {"text": str(f)}
             if f.get("text"):
-                d["flags"].append({"id": f"fs_{i + 1}_{j}", "text": f["text"], "category": f.get("category", "world"),
+                d["flags"].append({"id": f"fs_{global_page}_{j}", "text": f["text"], "category": f.get("category", "world"),
                                    "importance": clamp(f.get("importance")), "payoffHint": f.get("payoffHint", ""),
-                                   "plantedPage": i + 1, "paidPage": None})
+                                   "plantedPage": global_page, "paidPage": None})
         paid = set(x for x in r.get("foreshadowPaidOff") or [] if isinstance(x, str))
         for f in d["flags"]:
             if not f["paidPage"] and (f["id"] in paid or f["text"] in paid):
-                f["paidPage"] = i + 1
+                f["paidPage"] = global_page
         if isinstance(r.get("summary"), str) and r["summary"].strip():
             d["summary"] = r["summary"].strip()
+        if series and i + 1 == n:
+            d["episodeRecap"] = r.get("episodeRecap") or d["summary"]
         ex = r.get("styleExcerpt") if (i + 1) % 3 == 0 and i + 1 < n else None  # 頼んだ頁だけ採用
         if isinstance(ex, str) and ex.strip() and d["styles"]:
             d["styles"] = d["styles"][:1] + d["styles"][1:][-1:] + [ex.strip()]  # 原＋直近2件
         save(d)
     if d["consistency"] is None:
         if os.environ.get("STORY_CHECK", "1") == "1":
-            d["consistency"] = ask(check_prompt(d["bible"], d["pages"], d["discoveries"], d["flags"]), 0.2,
+            prompt = check_prompt(d["bible"], d["pages"], d["discoveries"], d["flags"])
+            if d.get("series"):
+                prompt = prompt.replace("完成した短編", "連載の今回分")
+                prompt += serial_context(d) + "\n前回末尾: " + d.get("previousTail", "")
+                if d["series"]["episode"] < d["series"]["total"]:
+                    prompt += "\n後の回で回収予定の伏線を単に未回収だからという理由で欠陥扱いしない。"
+            d["consistency"] = ask(prompt, 0.2,
                                    fake={"issues": [], "overallAssessment": "試運転"})
         else:
             d["consistency"] = {"issues": [], "overallAssessment": "（点検は省略）"}
@@ -366,7 +461,13 @@ def advance(d: dict, save=lambda d: None) -> dict:
 def to_record(d: dict) -> dict:
     b = d["bible"]
     seed = {k: b.get(k, "") for k in ("genre", "themes", "tone", "protagonistHint")}
-    return {"date": d["date"], "title": b.get("title") or "無題", "topic": d["topic"], "topicSource": d["topicSource"],
+    series = d.get("series")
+    extra = {}
+    if series:
+        extra = {"series": {**series, "recaps": series.get("recaps", []) + [
+            {"episode": series["episode"], "date": d["date"], "text": d.get("episodeRecap") or d["summary"]}]},
+                 "summary": d["summary"]}
+    return {**extra, "date": d["date"], "title": b.get("title") or "無題", "topic": d["topic"], "topicSource": d["topicSource"],
             "seed": seed, "bible": {**b, "styleSamples": d["styles"]}, "macroArc": d["arc"], "pages": d["pages"],
             "discoveries": d["discoveries"], "flags": d["flags"], "consistency": d["consistency"],
             "generatedAt": datetime.now(JST).isoformat(timespec="seconds"),
@@ -378,6 +479,9 @@ def to_markdown(rec: dict) -> str:
     b, s = rec["bible"], rec["seed"]
     out = [f"# {rec['title']}", "", f"> {rec['date']}　題材: {rec.get('topic') or '(自動)'}",
            f"> {s.get('genre', '')} / {s.get('tone', '')}", f"> 問い: {b.get('dramaticQuestion', '')}", "", "---", ""]
+    if rec.get("series"):
+        s_meta = rec["series"]
+        out[2:2] = [f"> 連載 第{s_meta['episode']}回 / 全{s_meta['total']}回", ""]
     for i, p in enumerate(rec["pages"]):
         out += [f"## {i + 1}　{p['beat'].get('beat', '')}", ""]
         out += [para.strip() + "\n" for para in p["text"].split("\n") if para.strip()]
@@ -401,6 +505,8 @@ def publish(d: dict) -> dict:
     index = [e for e in load_json(INDEX, []) if e.get("date") != date]
     index.append({"date": date, "title": rec["title"], "topic": rec["topic"], "genre": rec["seed"].get("genre", ""),
                   "pages": len(rec["pages"]), "question": rec["bible"].get("dramaticQuestion", "")})
+    if rec.get("series"):
+        index[-1]["series"] = {k: rec["series"][k] for k in ("id", "episode", "total")}
     index.sort(key=lambda e: e["date"], reverse=True)
     save_json(INDEX, index)
     state = load_json(STATE, {"usedTopics": [], "history": []})
@@ -427,6 +533,8 @@ def main() -> None:
     force = os.environ.get("STORY_FORCE", "") == "1"
     draft = load_json(DRAFT, None)
 
+    if force and draft and (draft.get("series") or draft.get("serialRequested")):
+        raise RuntimeError("連載の書きかけをforceで破棄できません。通常実行で再開してください")
     if draft and not force:
         print(f"[story] {draft['date']} の書きかけ（{len(draft['pages'])}/{draft['nPages']}頁）の続きを書きます")
     else:
@@ -434,11 +542,24 @@ def main() -> None:
         if (DATA / f"{date}.json").exists() and not force:
             print(f"[story] {date} は書き終わっています（書き直すときは force）")
             return
+        existing = load_json(DATA / f"{date}.json", None)
+        if force and existing and existing.get("series"):
+            raise RuntimeError("公開済みの連載回はforceで変更できません（後続との整合性保護）")
+        previous = latest_serial()
         n_pages = max(3, min(12, int(os.environ.get("STORY_PAGES", "") or 6)))
         state = load_json(STATE, {"usedTopics": [], "history": []})
         topic, source = pick_topic(state, os.environ.get("STORY_TOPIC", "").strip() or None)
-        draft = new_draft(date, topic, source, n_pages)
+        if previous:
+            if force or date <= previous["date"] or os.environ.get("STORY_TOPIC", "").strip():
+                raise RuntimeError("連載中は題材変更・過去回の書き直しができません。通常実行で続きを生成してください")
+            draft = continue_serial(date, previous)
+        elif force and existing:
+            # 既存の独立短編の再生成は旧方式を維持。
+            draft = new_draft(date, topic, source, n_pages)
+        else:
+            draft = start_serial(date, topic, source, n_pages)
 
+    save_json(DRAFT, draft)
     try:
         advance(draft, save=lambda d: save_json(DRAFT, d))
     except QuotaExhausted as e:

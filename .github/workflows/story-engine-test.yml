@@ -1,0 +1,22 @@
+name: story-engine-test
+on:
+  pull_request:
+    paths: ['story-engine/**', 'docs/stories/**', '.github/workflows/story-engine-test.yml']
+  push:
+    branches: ['story-engine/serial-continuity']
+    paths: ['story-engine/**', 'docs/stories/**', '.github/workflows/story-engine-test.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s story-engine -p 'test_daily_story.py'
+      - name: Check reader JavaScript syntax
+        run: |
+          python -c "from pathlib import Path; s=Path('docs/stories/index.html').read_text(); Path('/tmp/story-reader.js').write_text(s.split('<script>',1)[1].split('</script>',1)[0])"
+          node --check /tmp/story-reader.js
