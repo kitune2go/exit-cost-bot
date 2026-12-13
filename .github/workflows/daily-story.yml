@@ -1,9 +1,12 @@
 name: daily-story
 
 # 毎朝 6:37（日本時間）に短編を1本書いて残す。Actions の開始は遅れることがあります。
+# 18:13 は再開便：Gemini 無料枠は 17:00（日本時間、夏は16:00）に回復するので、
+# 朝に枠切れで止まった書きかけがあれば続きを書く。書き終わっていれば AI を呼ばずに終わる。
 on:
   schedule:
     - cron: "37 21 * * *"
+    - cron: "13 9 * * *"
   workflow_dispatch:
     inputs:
       topic:
@@ -53,7 +56,7 @@ jobs:
         run: |
           git config user.name "story-engine"
           git config user.email "story-engine@users.noreply.github.com"
-          git add docs/stories story-engine/archive story-engine/state.json
+          git add -A docs/stories story-engine
           if ! git diff --cached --quiet; then
             git commit -m "story-engine: daily story"
             git pull --rebase

@@ -1,15 +1,19 @@
-"""毎日1本、短編を書いて残す（物語生成機関・日次版）。
+"""毎日1本、短編を書いて残す（物語生成機関・日刊版）。
 
-流れ：題材 → 聖典(bible) → ビートシート(感情の弧) → 1頁ずつ執筆
-      （2頁前からは要約に折り畳み、3頁ごとに文体見本を更新）→ 最後に整合性点検。
+流れ：題材 → 聖典(bible、出発点も同時に決める) → ビートシート(感情の弧)
+      → 1頁ずつ執筆（要約の更新と、3頁ごとの文体見本の抜き出しも同じ呼び出しで行う）
+      → 最後に整合性点検。
+AIの呼び出しは 6頁で9回（聖典1・ビート1・頁6・点検1）。Gemini 無料枠の1日上限を意識した設計。
+
+無料枠が途中で尽きたら：書きかけを story-engine/draft.json に保存して正常終了し、
+次の実行（夕方の再開便、または翌朝）で続きから書く。
 
 出力：
   docs/stories/data/YYYY-MM-DD.json   閲覧ページが読む全データ
   docs/stories/index.json             一覧
-  story-engine/archive/YYYY/YYYY-MM-DD.md   原稿（Markdown、こちらが保存用の原本）
+  story-engine/archive/YYYY/YYYY-MM-DD.md   原稿（Markdown、保存用の原本）
   story-engine/state.json             題材リストの進み具合
 
-AI：GEMINI_API_KEY があれば Gemini（無料枠）、無ければ GitHub Models。
 試運転：STORY_FAKE=1 で AI を呼ばずに形だけ作る。
 """
 from __future__ import annotations
@@ -28,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 HERE = ROOT / "story-engine"
 THEMES = HERE / "themes.txt"
 STATE = HERE / "state.json"
+DRAFT = HERE / "draft.json"
 ARCHIVE = HERE / "archive"
 DOCS = ROOT / "docs" / "stories"
 DATA = DOCS / "data"
@@ -35,9 +40,19 @@ INDEX = DOCS / "index.json"
 JST = timezone(timedelta(hours=9))
 
 FAKE = os.environ.get("STORY_FAKE", "") == "1"
-PAUSE = float(os.environ.get("STORY_PAUSE", "0" if FAKE else "7"))  # 無料枠の毎分上限よけ
+PAUSE = float(os.environ.get("STORY_PAUSE", "0" if FAKE else "7"))  # 毎分上限よけ
 EVENT_TYPES = ["出会い", "発見", "喪失", "裏切り", "告白", "邂逅", "拒絶", "決断"]
 JSON_RULE = "JSONのみで返答。コードフェンス・前置き・後置きは書かず、{ で始まり } で終わること。"
+CALLS = {"n": 0}
+
+
+class QuotaExhausted(Exception):
+    """その日の無料枠を使い切った。待っても今日は直らない。"""
+
+
+def _is_daily_quota(text: str) -> bool:
+    t = text.lower()
+    return "perday" in t or "per day" in t or "requests_per_day" in t or "free_tier_requests" in t
 
 
 # ────────────────────────────── AI 呼び出し ──────────────────────────────
@@ -54,8 +69,12 @@ def _post(url: str, key: str, body: dict) -> tuple[int, str]:
 
 
 def ask(prompt: str, temperature: float = 0.85, fake=None) -> dict:
-    """JSON を返させて dict にする。混雑時は待って再試行、ダメなら軽いモデルへ。"""
+    """JSON を返させて dict にする。混雑は待って再試行、1日の枠切れは軽いモデルへ、全滅なら QuotaExhausted。"""
+    CALLS["n"] += 1
     if FAKE:
+        at = os.environ.get("STORY_FAKE_QUOTA_AT", "")
+        if at and CALLS["n"] == int(at):
+            raise QuotaExhausted("試運転の枠切れ")
         return fake() if callable(fake) else (fake or {})
     if os.environ.get("GEMINI_API_KEY", "").strip():
         url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
@@ -67,10 +86,10 @@ def ask(prompt: str, temperature: float = 0.85, fake=None) -> dict:
         models = [os.environ.get("STORY_MODEL", "openai/gpt-4.1-mini")]
         if not key:
             sys.exit("::error title=AI::GEMINI_API_KEY も GITHUB_TOKEN もありません")
-    last = ""
+    last, exhausted = "", 0
     for model in models:
         json_mode = True
-        for attempt in range(4):
+        for attempt in range(3):
             body = {"model": model, "temperature": temperature,
                     "messages": [{"role": "user", "content": prompt}]}
             if json_mode:
@@ -84,9 +103,12 @@ def ask(prompt: str, temperature: float = 0.85, fake=None) -> dict:
                 except (ValueError, KeyError, IndexError, TypeError) as e:
                     last = f"{model}: 読めない応答 ({e}) {text[:160]!r}"
                     print(f"[ai] {last}")
-                    continue  # 同じモデルでもう一度書かせる
+                    continue
             last = f"{model}: {code} {text.replace(chr(10), ' ')[:200]}"
             print(f"[ai] {last}")
+            if code == 429 and _is_daily_quota(text):
+                exhausted += 1
+                break  # 今日の枠切れ。待っても無駄なので次のモデルへ
             if code == 400 and json_mode:
                 json_mode = False  # JSONモード非対応なら普通に頼む
                 continue
@@ -94,6 +116,8 @@ def ask(prompt: str, temperature: float = 0.85, fake=None) -> dict:
                 time.sleep(20 * (attempt + 1))
                 continue
             break
+    if exhausted:
+        raise QuotaExhausted(last)
     raise RuntimeError(f"AIの呼び出しに失敗しました（{last}）")
 
 
@@ -144,31 +168,22 @@ def parse_json(text: str) -> dict:
 
 
 # ────────────────────────────── プロンプト ──────────────────────────────
-def seed_prompt(topic: str | None) -> str:
-    base = (f"題材「{topic}」から短編小説の出発点を作る。題材を安易になぞらず、一段ずらした切り口にすること。"
-            if topic else
-            "短編小説の出発点を自動で着想する。ありきたりな組み合わせ（普通の異世界転生など）は避ける。")
-    return f"""{base}
+def bible_prompt(topic: str | None) -> str:
+    start = (f"題材「{topic}」から短編小説を設計する。題材を安易になぞらず、一段ずらした切り口にすること。"
+             if topic else
+             "短編小説の題材から自分で着想して設計する。ありきたりな組み合わせ（普通の異世界転生など）は避ける。")
+    return f"""{start}
+まず出発点（ジャンル・主題3つ・トーン・主人公像）を決め、続けて物語の聖典を作る。
 - 主人公は職業・環境・特異な状況の三点で具体化
-- 主題は3つ、互いに緊張関係を持つもの
+- 主題3つは互いに緊張関係を持つもの
 - トーンは複数の形容詞で、ニュアンスの矛盾を含める（例:「乾いた、しかし時に過剰に詩的」）
+- 人物は2〜3人。styleSample はトーンと一切ずれないこと（全頁の文体規範になる）
 {JSON_RULE}
-{{"genre": "ジャンル", "themes": "主題1, 主題2, 主題3", "tone": "トーン", "protagonistHint": "主人公像", "title": "仮題"}}"""
-
-
-def bible_prompt(seed: dict) -> str:
-    return f"""物語の聖典(character bible)を設計する。
-ジャンル: {seed.get('genre')}
-主題: {seed.get('themes')}
-トーン: {seed.get('tone')}
-主人公のヒント: {seed.get('protagonistHint')}
-{JSON_RULE}
-{{"title": "題名", "world": {{"setting": "舞台", "era": "時代", "rules": "世界固有の前提"}},
+{{"genre": "ジャンル", "themes": "主題1, 主題2, 主題3", "tone": "トーン", "protagonistHint": "主人公像",
+ "title": "題名", "world": {{"setting": "舞台", "era": "時代", "rules": "世界固有の前提"}},
  "characters": [{{"name": "名前", "role": "protagonist|antagonist|catalyst|mirror", "want": "外的目標", "need": "内的成長", "flaw": "欠点", "voice": "口調"}}],
  "dramaticQuestion": "物語全体が答える中心的な問い(一文)",
- "styleSample": "この物語の文体を体現する2文の見本",
- "foreshadowSeeds": ["序盤に植える伏線候補3個"]}}
-要件: 人物は2〜3人。styleSampleはトーンと一切ずれないこと（全頁の文体規範になる）。"""
+ "styleSample": "この物語の文体を体現する2文の見本"}}"""
 
 
 def beats_prompt(bible: dict, n: int) -> str:
@@ -182,11 +197,14 @@ def beats_prompt(bible: dict, n: int) -> str:
 - 同じ eventType を連続させない。感情も単調にしない"""
 
 
-def page_prompt(bible, styles, beat, n, last, summary, discoveries, flags) -> str:
+def page_prompt(bible, styles, beat, n, total, last, summary, discoveries, flags) -> str:
     open_flags = "\n".join(
         f"- [{f['id']}] {f['text']}（重要度{f['importance']:.1f}／{f['plantedPage']}頁）回収案: {f.get('payoffHint', '')}"
         for f in flags if not f.get("paidPage")) or "(なし)"
-    return f"""短編の{n}頁目を書く。
+    want_style = n % 3 == 0 and n < total
+    style_field = ',\n "styleExcerpt": "この頁までの本文から、文体見本として最も良い連続した2文を改変せず抜き出す"' if want_style else ""
+    ending = "最終頁なので、中心的問いに答えて物語を閉じる。" if n == total else ""
+    return f"""短編（全{total}頁）の{n}頁目を書く。
 == 不変の核 ==
 世界: {json.dumps(bible.get('world'), ensure_ascii=False)}
 人物: {json.dumps(bible.get('characters'), ensure_ascii=False)}
@@ -199,7 +217,7 @@ def page_prompt(bible, styles, beat, n, last, summary, discoveries, flags) -> st
 {open_flags}
 == これまでの要約 ==
 {summary or '(物語の始まり)'}
-== 直前の頁 ==
+== 直前の頁（全文） ==
 {last or '(最初の頁)'}
 == 今回のビート ==
 {beat.get('beat')} — {beat.get('function')}
@@ -208,35 +226,9 @@ def page_prompt(bible, styles, beat, n, last, summary, discoveries, flags) -> st
 {{"pageText": "本文（400字前後、段落は\\nで区切る）",
  "newDiscoveries": ["この頁で確定した事実"],
  "foreshadowPlanted": [{{"text": "新しい伏線", "category": "object|relation|world|debt", "importance": 0.5, "payoffHint": "回収の構想"}}],
- "foreshadowPaidOff": ["回収した伏線のid"]}}
-注意: 直前の頁から時間・場面を飛ばさない。伏線は1頁0〜2個。重要度0.7以上の伏線は自然な流れで回収を検討。最終頁なら中心的問いに答えて閉じる。"""
-
-
-def fold_prompt(prev: str, page: dict, flags: list) -> str:
-    open_flags = "\n".join(f"- [{f['id']}] {f['text']}" for f in flags if not f.get("paidPage")) or "(なし)"
-    return f"""物語の圧縮サマリを更新する。
-== 既存サマリ ==
-{prev or '(まだなし)'}
-== 折り畳む頁（{page['beat'].get('beat')}／{page['beat'].get('targetEmotion')}） ==
-{page['text']}
-== 未回収の伏線（参照を残す） ==
-{open_flags}
-優先順位: 未回収伏線への参照 > 人物の関係・内面の変化 > 場面転換と象徴物 > 個々の描写は捨ててよい。
-500字以内、時系列ではなく「誰が何を抱え、何が未解決か」の構造で書く。
-{JSON_RULE}
-{{"summary": "更新後のサマリ"}}"""
-
-
-def style_prompt(original: str, recent: list[str]) -> str:
-    pages = "\n\n".join(f"[頁{i + 1}]\n{t}" for i, t in enumerate(recent))
-    return f"""最近の頁から、文体規範として最も良い連続した2文を、改変せず抜き出す。
-== 元の文体見本 ==
-{original}
-== 最近の頁 ==
-{pages}
-基準: 元の見本のリズム・語彙密度に近い／物語固有の質感がある／単独で意味が通る。
-{JSON_RULE}
-{{"excerpt": "抜き出した2文"}}"""
+ "foreshadowPaidOff": ["回収した伏線のid"],
+ "summary": "これまでの要約にこの頁を足した更新版（500字以内。時系列ではなく、誰が何を抱え何が未解決かの構造で。未回収伏線への参照は残す）"{style_field}}}
+注意: 直前の頁から時間・場面を飛ばさない。伏線は1頁0〜2個。重要度0.7以上の伏線は自然な流れで回収を検討。{ending}"""
 
 
 def check_prompt(bible: dict, pages: list, discoveries: list, flags: list) -> str:
@@ -254,12 +246,25 @@ def check_prompt(bible: dict, pages: list, discoveries: list, flags: list) -> st
 
 
 # ────────────────────────────── 試運転用の偽AI ──────────────────────────────
+FAKE_BIBLE = {"genre": "試運転", "themes": "a, b, c", "tone": "静か", "protagonistHint": "夜勤の旋盤工",
+              "title": "試運転の物語", "world": {"setting": "工場", "era": "現代", "rules": "なし"},
+              "characters": [{"name": "主人公", "role": "protagonist", "want": "a", "need": "b", "flaw": "c", "voice": "d"}],
+              "dramaticQuestion": "試運転は終わるのか", "styleSample": "機械が鳴る。夜が長い。"}
+
+
+def _fake_beats(n):
+    return {"macroArc": [{"page": i + 1, "beat": f"ビート{i + 1}", "function": "試運転", "targetEmotion": "静謐",
+                          "intensity": [0.3, 0.45, 0.65, 0.5, 0.95, 0.5][i % 6], "eventType": EVENT_TYPES[i % 8]}
+                         for i in range(n)]}
+
+
 def _fake_page(n):
     return lambda: {"pageText": f"（試運転）第{n}頁の本文。\n二段落目。",
                     "newDiscoveries": [f"試運転の事実{n}"],
                     "foreshadowPlanted": [{"text": f"試運転の伏線{n}", "category": "object",
                                            "importance": 0.6, "payoffHint": "終盤で回収"}] if n == 1 else [],
-                    "foreshadowPaidOff": []}
+                    "foreshadowPaidOff": ["fs_1_0"] if n == 5 else [],
+                    "summary": f"{n}頁までの要約", "styleExcerpt": "抜粋の試運転。二文目。"}
 
 
 # ────────────────────────────── 題材と記録 ──────────────────────────────
@@ -278,21 +283,16 @@ def save_json(path: Path, obj) -> None:
 def read_topics() -> list[str]:
     if not THEMES.exists():
         return []
-    out = []
-    for line in THEMES.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            out.append(line)
-    return out
+    return [ln.strip() for ln in THEMES.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")]
 
 
 def pick_topic(state: dict, override: str | None) -> tuple[str | None, str]:
     """手動指定 > 題材リストを上から順に > 尽きたら自動。"""
     if override:
         return override, "manual"
-    topics = read_topics()
     used = set(state.get("usedTopics", []))
-    for t in topics:
+    for t in read_topics():
         if t not in used:
             return t, "list"
     return None, "auto"
@@ -306,69 +306,72 @@ def clamp(x, lo=0.0, hi=1.0, default=0.5):
 
 
 # ────────────────────────────── 本体 ──────────────────────────────
-def write_story(topic: str | None, n_pages: int) -> dict:
-    print(f"[story] 題材: {topic or '(自動)'} / {n_pages}頁")
-    seed = ask(seed_prompt(topic), 1.0, fake={"genre": "試運転", "themes": "a, b, c", "tone": "静か",
-                                              "protagonistHint": "夜勤の旋盤工", "title": "試運転"})
-    bible = ask(bible_prompt(seed), 0.8, fake={
-        "title": "試運転の物語", "world": {"setting": "工場", "era": "現代", "rules": "なし"},
-        "characters": [{"name": "主人公", "role": "protagonist", "want": "a", "need": "b", "flaw": "c", "voice": "d"}],
-        "dramaticQuestion": "試運転は終わるのか", "styleSample": "機械が鳴る。夜が長い。", "foreshadowSeeds": []})
-    beats = ask(beats_prompt(bible, n_pages), 0.7, fake={"macroArc": [
-        {"page": i + 1, "beat": f"ビート{i + 1}", "function": "試運転", "targetEmotion": "静謐",
-         "intensity": [0.3, 0.45, 0.65, 0.5, 0.95, 0.5][i % 6], "eventType": EVENT_TYPES[i % 8]}
-        for i in range(n_pages)]})
-    arc = beats.get("macroArc") or []
-    if len(arc) < n_pages:
-        raise RuntimeError(f"ビートが{len(arc)}個しかありません")
-    arc = [{**b, "page": i + 1, "intensity": clamp(b.get("intensity"))} for i, b in enumerate(arc[:n_pages])]
+def new_draft(date: str, topic: str | None, source: str, n_pages: int) -> dict:
+    return {"date": date, "topic": topic, "topicSource": source, "nPages": n_pages,
+            "bible": None, "arc": None, "pages": [], "discoveries": [], "flags": [],
+            "summary": "", "styles": [], "consistency": None, "startedAt": datetime.now(JST).isoformat(timespec="seconds")}
 
-    original_style = bible.get("styleSample", "")
-    styles = [original_style] if original_style else []
-    pages, discoveries, flags = [], [], []
-    summary, cursor = "", 0
-    for i, beat in enumerate(arc):
-        while cursor < i - 1:  # 2頁前までを要約へ、直前の頁は全文で渡す
-            r = ask(fold_prompt(summary, pages[cursor], flags), 0.4,
-                    fake=lambda: {"summary": f"{summary}（{cursor + 1}頁まで要約）"})
-            summary = r.get("summary") or summary
-            cursor += 1
+
+def advance(d: dict, save=lambda d: None) -> dict:
+    """draft を1手ずつ進める。各手の後で save を呼ぶので、途中で止まっても続きから書ける。"""
+    n = d["nPages"]
+    if not d["bible"]:
+        print(f"[story] 題材: {d['topic'] or '(自動)'} / {n}頁")
+        d["bible"] = ask(bible_prompt(d["topic"]), 0.9, fake=FAKE_BIBLE)
+        d["styles"] = [d["bible"]["styleSample"]] if d["bible"].get("styleSample") else []
+        save(d)
+    if not d["arc"]:
+        arc = (ask(beats_prompt(d["bible"], n), 0.7, fake=_fake_beats(n)).get("macroArc") or [])
+        if len(arc) < n:
+            raise RuntimeError(f"ビートが{len(arc)}個しかありません")
+        d["arc"] = [{**b, "page": i + 1, "intensity": clamp(b.get("intensity"))} for i, b in enumerate(arc[:n])]
+        save(d)
+    while len(d["pages"]) < n:
+        i = len(d["pages"])
+        beat = d["arc"][i]
         print(f"[story] {i + 1}頁: {beat.get('beat')} / {beat.get('targetEmotion')}")
-        r = ask(page_prompt(bible, styles, beat, i + 1, pages[-1]["text"] if pages else "",
-                            summary, discoveries, flags), 0.9, fake=_fake_page(i + 1))
+        r = ask(page_prompt(d["bible"], d["styles"], beat, i + 1, n, d["pages"][-1]["text"] if d["pages"] else "",
+                            d["summary"], d["discoveries"], d["flags"]), 0.9, fake=_fake_page(i + 1))
         text = (r.get("pageText") or "").strip()
         if not text:
             raise RuntimeError(f"{i + 1}頁の本文が空でした")
-        pages.append({"text": text, "beat": beat})
-        discoveries += [d for d in r.get("newDiscoveries") or [] if isinstance(d, str) and d.strip()]
+        d["pages"].append({"text": text, "beat": beat})
+        d["discoveries"] += [x for x in r.get("newDiscoveries") or [] if isinstance(x, str) and x.strip()]
         for j, f in enumerate(r.get("foreshadowPlanted") or []):
             f = f if isinstance(f, dict) else {"text": str(f)}
             if f.get("text"):
-                flags.append({"id": f"fs_{i + 1}_{j}", "text": f["text"], "category": f.get("category", "world"),
-                              "importance": clamp(f.get("importance")), "payoffHint": f.get("payoffHint", ""),
-                              "plantedPage": i + 1, "paidPage": None})
-        paid = set(r.get("foreshadowPaidOff") or [])
-        for f in flags:
+                d["flags"].append({"id": f"fs_{i + 1}_{j}", "text": f["text"], "category": f.get("category", "world"),
+                                   "importance": clamp(f.get("importance")), "payoffHint": f.get("payoffHint", ""),
+                                   "plantedPage": i + 1, "paidPage": None})
+        paid = set(x for x in r.get("foreshadowPaidOff") or [] if isinstance(x, str))
+        for f in d["flags"]:
             if not f["paidPage"] and (f["id"] in paid or f["text"] in paid):
                 f["paidPage"] = i + 1
-        if (i + 1) % 3 == 0 and i + 1 < n_pages and original_style:
-            try:
-                ex = ask(style_prompt(original_style, [p["text"] for p in pages[-3:]]), 0.3,
-                         fake={"excerpt": "抜粋の試運転。二文目。"}).get("excerpt", "").strip()
-                if ex:
-                    styles = [original_style] + styles[1:][-1:] + [ex]
-            except Exception as e:  # 文体更新は失敗しても続ける
-                print(f"[story] 文体更新に失敗: {e}")
+        if isinstance(r.get("summary"), str) and r["summary"].strip():
+            d["summary"] = r["summary"].strip()
+        ex = r.get("styleExcerpt") if (i + 1) % 3 == 0 and i + 1 < n else None  # 頼んだ頁だけ採用
+        if isinstance(ex, str) and ex.strip() and d["styles"]:
+            d["styles"] = d["styles"][:1] + d["styles"][1:][-1:] + [ex.strip()]  # 原＋直近2件
+        save(d)
+    if d["consistency"] is None:
+        if os.environ.get("STORY_CHECK", "1") == "1":
+            d["consistency"] = ask(check_prompt(d["bible"], d["pages"], d["discoveries"], d["flags"]), 0.2,
+                                   fake={"issues": [], "overallAssessment": "試運転"})
+        else:
+            d["consistency"] = {"issues": [], "overallAssessment": "（点検は省略）"}
+        save(d)
+    return d
 
-    try:
-        check = ask(check_prompt(bible, pages, discoveries, flags), 0.2,
-                    fake={"issues": [], "overallAssessment": "試運転"})
-    except Exception as e:
-        check = {"issues": [], "overallAssessment": f"点検できませんでした（{e}）"}
 
-    return {"title": bible.get("title") or seed.get("title") or "無題", "topic": topic, "seed": seed,
-            "bible": {**bible, "styleSamples": styles}, "macroArc": arc, "pages": pages,
-            "discoveries": discoveries, "flags": flags, "consistency": check}
+def to_record(d: dict) -> dict:
+    b = d["bible"]
+    seed = {k: b.get(k, "") for k in ("genre", "themes", "tone", "protagonistHint")}
+    return {"date": d["date"], "title": b.get("title") or "無題", "topic": d["topic"], "topicSource": d["topicSource"],
+            "seed": seed, "bible": {**b, "styleSamples": d["styles"]}, "macroArc": d["arc"], "pages": d["pages"],
+            "discoveries": d["discoveries"], "flags": d["flags"], "consistency": d["consistency"],
+            "generatedAt": datetime.now(JST).isoformat(timespec="seconds"),
+            "model": "fake" if FAKE else (os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
+                                          if os.environ.get("GEMINI_API_KEY") else "github-models")}
 
 
 def to_markdown(rec: dict) -> str:
@@ -384,50 +387,68 @@ def to_markdown(rec: dict) -> str:
     out.append("- 感情の弧: " + " → ".join(f"{a['beat']}({a['intensity']:.2f})" for a in rec["macroArc"]))
     paid = [f for f in rec["flags"] if f["paidPage"]]
     out.append(f"- 伏線: {len(rec['flags'])}本（回収 {len(paid)}）")
-    out.append(f"- 点検: {rec['consistency'].get('overallAssessment', '')}")
+    out.append(f"- 点検: {(rec['consistency'] or {}).get('overallAssessment', '')}")
     return "\n".join(out) + "\n"
+
+
+def publish(d: dict) -> dict:
+    rec = to_record(d)
+    date = rec["date"]
+    save_json(DATA / f"{date}.json", rec)
+    md = ARCHIVE / date[:4] / f"{date}.md"
+    md.parent.mkdir(parents=True, exist_ok=True)
+    md.write_text(to_markdown(rec), encoding="utf-8")
+    index = [e for e in load_json(INDEX, []) if e.get("date") != date]
+    index.append({"date": date, "title": rec["title"], "topic": rec["topic"], "genre": rec["seed"].get("genre", ""),
+                  "pages": len(rec["pages"]), "question": rec["bible"].get("dramaticQuestion", "")})
+    index.sort(key=lambda e: e["date"], reverse=True)
+    save_json(INDEX, index)
+    state = load_json(STATE, {"usedTopics": [], "history": []})
+    if rec["topic"] and rec["topicSource"] == "list" and rec["topic"] not in state["usedTopics"]:
+        state["usedTopics"].append(rec["topic"])
+    state["history"] = ([h for h in state.get("history", []) if h.get("date") != date]
+                        + [{"date": date, "topic": rec["topic"], "source": rec["topicSource"], "title": rec["title"]}])[-400:]
+    save_json(STATE, state)
+    if DRAFT.exists():
+        DRAFT.unlink()
+    return rec
+
+
+def note(msg: str) -> None:
+    print(msg)
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(msg + "\n\n")
 
 
 def main() -> None:
     today = datetime.now(JST).strftime("%Y-%m-%d")
-    date = os.environ.get("STORY_DATE", "").strip() or today
     force = os.environ.get("STORY_FORCE", "") == "1"
-    n_pages = int(os.environ.get("STORY_PAGES", "") or 6)
-    n_pages = max(3, min(12, n_pages))
-    out = DATA / f"{date}.json"
-    if out.exists() and not force:
-        print(f"[story] {date} は書き終わっています（STORY_FORCE=1 で書き直し）")
+    draft = load_json(DRAFT, None)
+
+    if draft and not force:
+        print(f"[story] {draft['date']} の書きかけ（{len(draft['pages'])}/{draft['nPages']}頁）の続きを書きます")
+    else:
+        date = os.environ.get("STORY_DATE", "").strip() or today
+        if (DATA / f"{date}.json").exists() and not force:
+            print(f"[story] {date} は書き終わっています（書き直すときは force）")
+            return
+        n_pages = max(3, min(12, int(os.environ.get("STORY_PAGES", "") or 6)))
+        state = load_json(STATE, {"usedTopics": [], "history": []})
+        topic, source = pick_topic(state, os.environ.get("STORY_TOPIC", "").strip() or None)
+        draft = new_draft(date, topic, source, n_pages)
+
+    try:
+        advance(draft, save=lambda d: save_json(DRAFT, d))
+    except QuotaExhausted as e:
+        save_json(DRAFT, draft)
+        note(f"### 今日の無料枠が尽きたので一時停止\n{len(draft['pages'])}/{draft['nPages']}頁まで書いて "
+             f"`story-engine/draft.json` に保存しました。次の実行で続きから書きます。（AI呼び出し {CALLS['n']} 回）\n\n詳細: {e}")
         return
-
-    state = load_json(STATE, {"usedTopics": [], "history": []})
-    topic, source = pick_topic(state, os.environ.get("STORY_TOPIC", "").strip() or None)
-    rec = write_story(topic, n_pages)
-    rec.update({"date": date, "topicSource": source, "generatedAt": datetime.now(JST).isoformat(timespec="seconds"),
-                "model": "fake" if FAKE else (os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
-                                              if os.environ.get("GEMINI_API_KEY") else "github-models")})
-
-    save_json(out, rec)
-    md = ARCHIVE / date[:4] / f"{date}.md"
-    md.parent.mkdir(parents=True, exist_ok=True)
-    md.write_text(to_markdown(rec), encoding="utf-8")
-
-    index = [e for e in load_json(INDEX, []) if e.get("date") != date]
-    index.append({"date": date, "title": rec["title"], "topic": topic, "genre": rec["seed"].get("genre", ""),
-                  "pages": len(rec["pages"]), "question": rec["bible"].get("dramaticQuestion", "")})
-    index.sort(key=lambda e: e["date"], reverse=True)
-    save_json(INDEX, index)
-
-    if topic and source == "list" and topic not in state["usedTopics"]:
-        state["usedTopics"].append(topic)
-    state["history"] = ([h for h in state.get("history", []) if h.get("date") != date]
-                        + [{"date": date, "topic": topic, "source": source, "title": rec["title"]}])[-400:]
-    save_json(STATE, state)
-    print(f"[story] 完成: {rec['title']}（{len(rec['pages'])}頁）→ {out.relative_to(ROOT)}")
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with open(summary, "a", encoding="utf-8") as f:
-            f.write(f"### {date}『{rec['title']}』\n題材: {topic or '(自動)'}\n\n"
-                    f"点検: {rec['consistency'].get('overallAssessment', '')}\n")
+    rec = publish(draft)
+    note(f"### {rec['date']}『{rec['title']}』\n題材: {rec['topic'] or '(自動)'}／AI呼び出し {CALLS['n']} 回\n\n"
+         f"点検: {(rec['consistency'] or {}).get('overallAssessment', '')}")
 
 
 if __name__ == "__main__":
