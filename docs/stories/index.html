@@ -291,7 +291,7 @@ function exportPanel(s, count) {
       <button type="button" data-export="json">JSON保存</button>
       <button type="button" data-export="copy">本文をコピー</button>
     </div>
-    <p id="export-status" role="status" aria-live="polite">TXT・Markdownは本文用、JSONは設定・伏線・制作記録を含みます。</p>
+    <p id="export-status" role="status" aria-live="polite">JSONの出力範囲は公開済みの本文と掲載情報です。</p>
   </section>`;
 }
 function bindExport(s) {
@@ -554,7 +554,7 @@ function renderStory() {
       <span style="font:12px var(--mono);opacity:.6">${page + 1} / ${n}</span>
       <button id="next" class="primary" ${page === n - 1 ? 'disabled' : ''}>次頁 →</button></nav>`;
   }
-  app.innerHTML = head + body + serialNav + readerTools + notes(s);
+  app.innerHTML = head + body + serialNav + readerTools + (s.readerEdition ? "" : notes(s));
   bindExport(s);
   bindShare(s);
   bindBanner(s);

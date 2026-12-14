@@ -5,11 +5,11 @@
       → 最後に整合性点検。
 AIの呼び出しは 6頁で9回（聖典1・ビート1・頁6・点検1）。Gemini 無料枠の1日上限を意識した設計。
 
-無料枠が途中で尽きたら：書きかけを story-engine/draft.json に保存して正常終了し、
-次の実行（夕方の再開便、または翌朝）で続きから書く。
+無料枠が途中で尽きたら：正常終了し、書きかけを
+非公開リポジトリへ保存し、次の実行（夕方の再開便、または翌朝）で続きから書く。
 
 出力：
-  docs/stories/data/YYYY-MM-DD.json   閲覧ページが読む全データ
+  docs/stories/data/YYYY-MM-DD.json   閲覧ページ用の掲載済みデータ
   docs/stories/index.json             一覧
   story-engine/archive/YYYY/YYYY-MM-DD.md   原稿（Markdown、保存用の原本）
   story-engine/state.json             題材リストの進み具合
@@ -27,6 +27,8 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from private_story import PrivateStore
 
 ROOT = Path(__file__).resolve().parent.parent
 HERE = ROOT / "story-engine"
@@ -100,11 +102,11 @@ def ask(prompt: str, temperature: float = 0.85, fake=None) -> dict:
                 try:
                     content = json.loads(text)["choices"][0]["message"]["content"] or ""
                     return parse_json(content)
-                except (ValueError, KeyError, IndexError, TypeError) as e:
-                    last = f"{model}: 読めない応答 ({e}) {text[:160]!r}"
+                except (ValueError, KeyError, IndexError, TypeError):
+                    last = f"{model}: 読めない応答"
                     print(f"[ai] {last}")
                     continue
-            last = f"{model}: {code} {text.replace(chr(10), ' ')[:200]}"
+            last = f"{model}: {code}"
             print(f"[ai] {last}")
             if code == 429 and _is_daily_quota(text):
                 exhausted += 1
@@ -350,6 +352,25 @@ def continue_serial(date, previous):
     return d
 
 
+def writer_get(path):
+    if FAKE:
+        return load_json(DRAFT.parent / ".private" / path, None)
+    return PRIVATE.get(path)
+
+
+def writer_put(path, data):
+    if FAKE:
+        save_json(DRAFT.parent / ".private" / path, data)
+    else:
+        PRIVATE.put(path, data)
+
+
+def record_path(date):
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        raise RuntimeError("日付が不正です")
+    return f"records/{date}.json"
+
+
 def latest_serial():
     entries = [e for e in load_json(INDEX, []) if not e.get("edition")]
     if not entries:
@@ -357,11 +378,15 @@ def latest_serial():
     latest = max(entries, key=lambda e: e["date"])
     if not latest.get("series"):
         return None
-    previous = load_json(DATA / f"{latest['date']}.json", None)
-    if not previous or not previous.get("series"):
+    meta = latest["series"]
+    if meta["episode"] >= meta["total"]:
+        return None
+    previous = writer_get(record_path(latest["date"]))
+    if (not previous or previous.get("date") != latest["date"]
+            or not previous.get("series", {}).get("plan")
+            or any(previous["series"].get(k) != meta[k] for k in ("id", "episode", "total"))):
         raise RuntimeError("連載の前回原稿が見つかりません。新規作成せず停止します")
-    meta = previous["series"]
-    return previous if meta["episode"] < meta["total"] else None
+    return previous
 
 
 def advance(d: dict, save=lambda d: None) -> dict:
@@ -485,24 +510,60 @@ def to_markdown(rec: dict) -> str:
     for i, p in enumerate(rec["pages"]):
         out += [f"## {i + 1}　{p['beat'].get('beat', '')}", ""]
         out += [para.strip() + "\n" for para in p["text"].split("\n") if para.strip()]
-    out += ["---", "", "### 制作メモ", ""]
-    for c in b.get("characters", []):
-        out.append(f"- {c.get('name')}（{c.get('role')}）want: {c.get('want')} / need: {c.get('need')} / flaw: {c.get('flaw')}")
-    out.append("- 感情の弧: " + " → ".join(f"{a['beat']}({a['intensity']:.2f})" for a in rec["macroArc"]))
-    paid = [f for f in rec["flags"] if f["paidPage"]]
-    out.append(f"- 伏線: {len(rec['flags'])}本（回収 {len(paid)}）")
-    out.append(f"- 点検: {(rec['consistency'] or {}).get('overallAssessment', '')}")
     return "\n".join(out) + "\n"
+
+
+def reader_record(rec):
+    # Positive field selection: do not export plans, raw prompts, flags, or reviews.
+    out = {k: rec[k] for k in ("date", "title", "topic", "topicSource", "generatedAt", "model") if k in rec}
+    out["readerEdition"] = True
+    out["seed"] = {k: rec["seed"][k] for k in ("genre", "tone", "themes") if k in rec["seed"]}
+    out["bible"] = {k: rec["bible"][k] for k in ("genre", "tone", "dramaticQuestion") if k in rec["bible"]}
+    def beat(b):
+        return {k: b[k] for k in ("beat", "targetEmotion", "intensity") if k in b}
+    out["macroArc"] = [beat(b) for b in rec["macroArc"]]
+    out["pages"] = [{"text": p["text"], "beat": beat(p["beat"])} for p in rec["pages"]]
+    if rec.get("series"):
+        out["series"] = {k: rec["series"][k] for k in ("id", "episode", "total", "offset", "pagesPerEpisode")}
+    return out
+
+
+def save_writer_record(rec, index):
+    writer_put(record_path(rec["date"]), rec)
+    series = rec.get("series")
+    if not series:
+        return
+    sid, ep, total = series["id"], series["episode"], series["total"]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", sid):
+        raise RuntimeError("連載IDが不正です")
+    earlier = sorted((e for e in index if not e.get("edition")
+                      and e.get("series", {}).get("id") == sid
+                      and e["series"]["episode"] < ep),
+                     key=lambda e: e["series"]["episode"])
+    records = [writer_get(record_path(e["date"])) for e in earlier] + [rec]
+    if len(records) != ep or any(not r or r.get("series", {}).get("id") != sid
+                                or r["series"]["episode"] != i
+                                or r["series"]["total"] != total
+                                for i, r in enumerate(records, 1)):
+        raise RuntimeError("非公開の連載原本に欠落があります")
+    writer_put(f"series/{sid}.json", {
+        "schemaVersion": 1, "format": "daily-story-series", "seriesId": sid,
+        "title": records[0]["title"], "total": total,
+        "published": list(range(1, ep+1)), "complete": ep == total, "episodes": records,
+    })
 
 
 def publish(d: dict) -> dict:
     rec = to_record(d)
     date = rec["date"]
-    save_json(DATA / f"{date}.json", rec)
+    old_index = load_json(INDEX, [])
+    save_writer_record(rec, old_index)
+    public = reader_record(rec)
+    save_json(DATA / f"{date}.json", public)
     md = ARCHIVE / date[:4] / f"{date}.md"
     md.parent.mkdir(parents=True, exist_ok=True)
-    md.write_text(to_markdown(rec), encoding="utf-8")
-    index = [e for e in load_json(INDEX, []) if e.get("date") != date or e.get("edition")]
+    md.write_text(to_markdown(public), encoding="utf-8")
+    index = [e for e in old_index if e.get("date") != date or e.get("edition")]
     index.append({"date": date, "title": rec["title"], "topic": rec["topic"], "genre": rec["seed"].get("genre", ""),
                   "pages": len(rec["pages"]), "question": rec["bible"].get("dramaticQuestion", "")})
     if rec.get("series"):
@@ -515,8 +576,6 @@ def publish(d: dict) -> dict:
     state["history"] = ([h for h in state.get("history", []) if h.get("date") != date]
                         + [{"date": date, "topic": rec["topic"], "source": rec["topicSource"], "title": rec["title"]}])[-400:]
     save_json(STATE, state)
-    if DRAFT.exists():
-        DRAFT.unlink()
     return rec
 
 
@@ -529,9 +588,19 @@ def note(msg: str) -> None:
 
 
 def main() -> None:
+    global PRIVATE
+    if not FAKE:
+        token = os.environ.get("STORY_PRIVATE_STATE_TOKEN", "").strip()
+        if not token:
+            note("非公開の執筆データへの接続が未設定のため、生成・公開を見送りました。")
+            return
+        PRIVATE = PrivateStore(token)
     today = datetime.now(JST).strftime("%Y-%m-%d")
     force = os.environ.get("STORY_FORCE", "") == "1"
-    draft = load_json(DRAFT, None)
+    draft = writer_get("draft.json")
+    if draft and (DATA / Path(record_path(draft["date"])).name).exists():
+        # A retry after a successful public push must not publish this draft twice.
+        draft = None
 
     if force and draft and (draft.get("series") or draft.get("serialRequested")):
         raise RuntimeError("連載の書きかけをforceで破棄できません。通常実行で再開してください")
@@ -559,17 +628,17 @@ def main() -> None:
         else:
             draft = start_serial(date, topic, source, n_pages)
 
-    save_json(DRAFT, draft)
+    writer_put("draft.json", draft)
     try:
-        advance(draft, save=lambda d: save_json(DRAFT, d))
-    except QuotaExhausted as e:
-        save_json(DRAFT, draft)
+        advance(draft, save=lambda d: writer_put("draft.json", d))
+    except QuotaExhausted:
+        writer_put("draft.json", draft)
         note(f"### 今日の無料枠が尽きたので一時停止\n{len(draft['pages'])}/{draft['nPages']}頁まで書いて "
-             f"`story-engine/draft.json` に保存しました。次の実行で続きから書きます。（AI呼び出し {CALLS['n']} 回）\n\n詳細: {e}")
+             f"非公開の執筆データに保存しました。次の実行で続きから書きます。（AI呼び出し {CALLS['n']} 回）")
         return
     rec = publish(draft)
     note(f"### {rec['date']}『{rec['title']}』\n題材: {rec['topic'] or '(自動)'}／AI呼び出し {CALLS['n']} 回\n\n"
-         f"点検: {(rec['consistency'] or {}).get('overallAssessment', '')}")
+         "制作メモは非公開の執筆データに保存しました。")
 
 
 if __name__ == "__main__":

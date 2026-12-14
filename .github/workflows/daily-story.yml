@@ -21,9 +21,6 @@ on:
         description: "今日の分を書き直す"
         type: boolean
         default: false
-  push:
-    branches: [main]
-    paths: ['.github/workflows/daily-story.yml']
 
 permissions:
   contents: write
@@ -43,10 +40,11 @@ jobs:
         with:
           python-version: "3.12"
       - name: Validate
-        run: python -m unittest discover -s story-engine -p 'test_daily_story.py'
+        run: python -m unittest discover -s story-engine -p 'test_*.py'
       - name: Write today's story
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STORY_PRIVATE_STATE_TOKEN: ${{ secrets.STORY_PRIVATE_STATE_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           STORY_TOPIC: ${{ github.event.inputs.topic }}
           STORY_PAGES: ${{ github.event.inputs.pages }}
@@ -56,7 +54,7 @@ jobs:
         run: |
           git config user.name "story-engine"
           git config user.email "story-engine@users.noreply.github.com"
-          git add -A docs/stories story-engine
+          git add -A -- docs/stories/data docs/stories/index.json story-engine/archive story-engine/state.json
           if ! git diff --cached --quiet; then
             git commit -m "story-engine: daily story"
             git pull --rebase
