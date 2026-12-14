@@ -36,6 +36,26 @@ class Topics(unittest.TestCase):
         self.assertEqual(ds.pick_topic({"usedTopics": topics}, None), (None, "auto"))
 
 
+    def test_editorial_rotation_counts_works_not_episodes(self):
+        h = {"title": "同じ連載", "source": "auto", "seriesId": "s1", "genre": "冒険"}
+        a = ds.editorial_brief({"history": []})
+        b = ds.editorial_brief({"history": [h, h, h]})
+        c = ds.editorial_brief({"history": [h, {**h, "seriesId": "s2", "title": "別作品"}]})
+        self.assertIn(ds.EDITORIAL_ROTATION[0], a)
+        self.assertIn(ds.EDITORIAL_ROTATION[1], b)
+        self.assertIn(ds.EDITORIAL_ROTATION[2], c)
+        self.assertIn("同じ連載", b)
+        self.assertIn("冒険", b)
+
+    def test_pending_queue_varies_and_preserves_old_topics(self):
+        topics = ds.read_topics()
+        self.assertIn("団地の給水塔に、毎晩だれかが登っている", topics)
+        self.assertIn("五ドルで命を買われたbot", topics)
+        self.assertEqual(len(topics), len(set(topics)))
+        self.assertIn("海洋冒険", topics[2])
+        self.assertIn("歴史喜劇", topics[3])
+
+
 class FakeRun(unittest.TestCase):
     def setUp(self):
         ds.CALLS["n"] = 0
