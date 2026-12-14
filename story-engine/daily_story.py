@@ -176,7 +176,8 @@ def bible_prompt(topic: str | None) -> str:
              "短編小説の題材から自分で着想して設計する。ありきたりな組み合わせ（普通の異世界転生など）は避ける。")
     return f"""{start}
 まず出発点（ジャンル・主題3つ・トーン・主人公像）を決め、続けて物語の聖典を作る。
-- 主人公は職業・環境・特異な状況の三点で具体化
+- 題材にジャンル・舞台・読後感の指定があれば尊重する。娯楽・喜劇・冒険・恋愛などを無理に社会批評、労働問題、喪失、実存的苦悩へ転換しない。幸福な結末や純粋な発見、笑いも正当な着地点とする。
+- 主人公は職業（職業のない人物や動物等では役割）・環境・特異な状況の三点で具体化
 - 主題3つは互いに緊張関係を持つもの
 - トーンは複数の形容詞で、ニュアンスの矛盾を含める（例:「乾いた、しかし時に過剰に詩的」）
 - 人物は2〜3人。styleSample はトーンと一切ずれないこと（全頁の文体規範になる）
@@ -300,6 +301,39 @@ def pick_topic(state: dict, override: str | None) -> tuple[str | None, str]:
     return None, "auto"
 
 
+# Rotate complete editorial briefs, not just individual nouns. No extra model calls.
+EDITORIAL_ROTATION = (
+    "海洋・陸上冒険／歴史上の異文化または架空世界／快活・高揚",
+    "恋愛・人間喜劇／華やかな都市／軽やか・幸福",
+    "本格ミステリー／閉じた舞台／公平な謎と知的満足",
+    "SF・科学冒険／未来または自然科学／発見・驚異",
+    "歴史活劇・時代喜劇／現代以外の地域と時代／痛快",
+    "幻想・童話／架空世界／遊び心・温かさ",
+    "スポーツ・芸能・音楽／競技や公演／爽快・達成感",
+    "旅・料理・美食・豪華娯楽／未知の土地／五感・歓喜",
+    "怪奇・サスペンス／日常とは異なる舞台／緊張・余韻",
+    "動物・自然文学／人間以外の視点も可／清々しさ",
+    "社会派・心理文学／多様な生活環境／思索・複雑さ",
+    "コメディ・風刺／意外な組み合わせ／笑い・解放",
+)
+
+
+def editorial_brief(state: dict) -> str:
+    """One rotation step per distinct automatically chosen work, not per episode."""
+    works = {}
+    for h in state.get("history", []):
+        key = h.get("seriesId") or h.get("title") or h.get("topic") or h.get("date")
+        if key:
+            works[key] = h
+    auto_count = sum(h.get("source") == "auto" for h in works.values())
+    lane = EDITORIAL_ROTATION[auto_count % len(EDITORIAL_ROTATION)]
+    recent = [{k: h.get(k) for k in ("title", "topic", "genre")}
+              for h in list(works.values())[-8:]]
+    return ("今回の編集枠: " + lane
+            + "。この枠から新しい具体的題材を考える。直近作品と主題・舞台・主人公・時代・読後感をずらす。"
+            + "\n直近の刊行作品（重複回避用）: " + json.dumps(recent, ensure_ascii=False))
+
+
 def clamp(x, lo=0.0, hi=1.0, default=0.5):
     try:
         return max(lo, min(hi, float(x)))
@@ -395,6 +429,8 @@ def advance(d: dict, save=lambda d: None) -> dict:
     if not d["bible"]:
         print(f"[story] 題材: {d['topic'] or '(自動)'} / {n}頁")
         prompt = bible_prompt(d["topic"])
+        if d.get("editorialBrief"):
+            prompt += "\n" + d["editorialBrief"]
         fake = FAKE_BIBLE
         if d.get("serialRequested"):
             prompt = prompt.replace("短編小説", "3〜7回の日刊連載小説")
@@ -574,7 +610,9 @@ def publish(d: dict) -> dict:
     if rec["topic"] and rec["topicSource"] == "list" and rec["topic"] not in state["usedTopics"]:
         state["usedTopics"].append(rec["topic"])
     state["history"] = ([h for h in state.get("history", []) if h.get("date") != date]
-                        + [{"date": date, "topic": rec["topic"], "source": rec["topicSource"], "title": rec["title"]}])[-400:]
+                        + [{"date": date, "topic": rec["topic"], "source": rec["topicSource"], "title": rec["title"],
+                            "genre": rec["seed"].get("genre", ""),
+                            "seriesId": rec.get("series", {}).get("id") or date}])[-400:]
     save_json(STATE, state)
     return rec
 
@@ -627,6 +665,8 @@ def main() -> None:
             draft = new_draft(date, topic, source, n_pages)
         else:
             draft = start_serial(date, topic, source, n_pages)
+        if not previous and source == "auto":
+            draft["editorialBrief"] = editorial_brief(state)
 
     writer_put("draft.json", draft)
     try:
