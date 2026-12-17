@@ -54,7 +54,7 @@ jobs:
         run: |
           git config user.name "story-engine"
           git config user.email "story-engine@users.noreply.github.com"
-          git add -A -- docs/stories/data docs/stories/index.json story-engine/archive story-engine/state.json
+          git add -A -- docs/stories/data docs/stories/index.json story-engine/archive story-engine/state.json story-engine/writer
           if ! git diff --cached --quiet; then
             git commit -m "story-engine: daily story"
             git pull --rebase

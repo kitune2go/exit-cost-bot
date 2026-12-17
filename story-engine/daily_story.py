@@ -28,7 +28,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from private_story import PrivateStore
+from private_story import LocalStore, PrivateStore
 
 ROOT = Path(__file__).resolve().parent.parent
 HERE = ROOT / "story-engine"
@@ -625,14 +625,22 @@ def note(msg: str) -> None:
             f.write(msg + "\n\n")
 
 
+WRITER_DIR = HERE / "writer"
+
+
+def open_writer_store():
+    """非公開リポジトリの鍵があればそちら、なければこのリポジトリの story-engine/writer/ に執筆データを置く。"""
+    token = os.environ.get("STORY_PRIVATE_STATE_TOKEN", "").strip()
+    if token:
+        return PrivateStore(token)
+    print("[writer] STORY_PRIVATE_STATE_TOKEN なし：執筆データは story-engine/writer/ に保存します")
+    return LocalStore(WRITER_DIR)
+
+
 def main() -> None:
     global PRIVATE
     if not FAKE:
-        token = os.environ.get("STORY_PRIVATE_STATE_TOKEN", "").strip()
-        if not token:
-            note("非公開の執筆データへの接続が未設定のため、生成・公開を見送りました。")
-            return
-        PRIVATE = PrivateStore(token)
+        PRIVATE = open_writer_store()
     today = datetime.now(JST).strftime("%Y-%m-%d")
     force = os.environ.get("STORY_FORCE", "") == "1"
     draft = writer_get("draft.json")

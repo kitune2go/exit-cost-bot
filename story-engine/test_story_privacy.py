@@ -44,13 +44,16 @@ class PrivacyTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     ds.latest_serial()
 
-    def test_unconfigured_job_never_calls_model_or_publishes(self):
-        with patch.object(ds, "FAKE", False), patch.dict(os.environ, {"STORY_PRIVATE_STATE_TOKEN": ""}), \
-             patch.object(ds, "ask") as ask, patch.object(ds, "publish") as publish, patch.object(ds, "note"):
-            ds.main()
-            ask.assert_not_called()
-            publish.assert_not_called()
-
+    def test_without_token_writer_state_stays_in_repository(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"STORY_PRIVATE_STATE_TOKEN": ""}), \
+             patch.object(ds, "WRITER_DIR", Path(tmp) / "writer"):
+            store = ds.open_writer_store()
+            self.assertIsInstance(store, ds.LocalStore)
+            store.put("records/2001-01-01.json", {"a": "あ"})
+            self.assertEqual(store.get("records/2001-01-01.json"), {"a": "あ"})
+            self.assertIsNone(store.get("draft.json"))
+            with self.assertRaises(RuntimeError):
+                store.put("../escape.json", {})
 
 if __name__ == "__main__":
     unittest.main()

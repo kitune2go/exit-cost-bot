@@ -58,3 +58,35 @@ class PrivateStore:
         if item:
             payload["sha"] = item["sha"]
         self.request(endpoint, payload)
+
+
+class LocalStore:
+    """Writer storage inside this repository (story-engine/writer/).
+
+    Used when STORY_PRIVATE_STATE_TOKEN is not set. The reader edition is
+    published on Pages anyway, so the only thing this exposes is unpublished
+    material (drafts and the outline of later serial episodes).
+    """
+
+    def __init__(self, root):
+        self.root = root
+
+    def _path(self, path):
+        target = (self.root / path).resolve()
+        if self.root.resolve() not in target.parents:
+            raise RuntimeError("執筆データの保存先が不正です")
+        return target
+
+    def get(self, path):
+        target = self._path(path)
+        if not target.exists():
+            return None
+        try:
+            return json.loads(target.read_text(encoding="utf-8"))
+        except ValueError:
+            raise RuntimeError("執筆データの形式が不正です") from None
+
+    def put(self, path, data):
+        target = self._path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
