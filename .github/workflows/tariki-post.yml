@@ -2,7 +2,7 @@ name: tariki-daily-post
 
 on:
   schedule:
-    - cron: "29 7 * * *"
+    - cron: "29 23 * * *" # 08:29 JST (翌日)
   workflow_dispatch:
 
 permissions:
