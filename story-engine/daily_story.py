@@ -52,6 +52,10 @@ class QuotaExhausted(Exception):
     """その日の無料枠を使い切った。待っても今日は直らない。"""
 
 
+class TemporaryAIError(Exception):
+    """一時的な通信・混雑障害が、既定の再試行でも解消しなかった。"""
+
+
 def _is_daily_quota(text: str) -> bool:
     t = text.lower()
     return "perday" in t or "per day" in t or "requests_per_day" in t or "free_tier_requests" in t
@@ -71,7 +75,7 @@ def _post(url: str, key: str, body: dict) -> tuple[int, str]:
 
 
 def ask(prompt: str, temperature: float = 0.85, fake=None) -> dict:
-    """JSON を返させて dict にする。混雑は待って再試行、1日の枠切れは軽いモデルへ、全滅なら QuotaExhausted。"""
+    """JSON を返させて dict にする。混雑は待って再試行。全モデル失敗時は一時障害と日次枠切れを区別する。"""
     CALLS["n"] += 1
     if FAKE:
         at = os.environ.get("STORY_FAKE_QUOTA_AT", "")
@@ -88,7 +92,7 @@ def ask(prompt: str, temperature: float = 0.85, fake=None) -> dict:
         models = [os.environ.get("STORY_MODEL", "openai/gpt-4.1-mini")]
         if not key:
             sys.exit("::error title=AI::GEMINI_API_KEY も GITHUB_TOKEN もありません")
-    last, exhausted = "", 0
+    last, exhausted, temporary = "", 0, []
     for model in models:
         json_mode = True
         for attempt in range(3):
@@ -114,10 +118,15 @@ def ask(prompt: str, temperature: float = 0.85, fake=None) -> dict:
             if code == 400 and json_mode:
                 json_mode = False  # JSONモード非対応なら普通に頼む
                 continue
-            if code in (0, 429) or code >= 500:
-                time.sleep(20 * (attempt + 1))
+            if code in (0, 429) or 500 <= code < 600:
+                if attempt == 2:
+                    temporary.append(last)
+                else:
+                    time.sleep(20 * (attempt + 1))
                 continue
             break
+    if temporary:
+        raise TemporaryAIError(" / ".join(temporary))
     if exhausted:
         raise QuotaExhausted(last)
     raise RuntimeError(f"AIの呼び出しに失敗しました（{last}）")
@@ -679,10 +688,24 @@ def main() -> None:
     writer_put("draft.json", draft)
     try:
         advance(draft, save=lambda d: writer_put("draft.json", d))
-    except QuotaExhausted:
+    except (QuotaExhausted, TemporaryAIError) as exc:
+        # Return so Actions persists the checkpoint before reporting a deferred publication.
+        # Never publish a partial or unchecked manuscript.
         writer_put("draft.json", draft)
-        note(f"### 今日の無料枠が尽きたので一時停止\n{len(draft['pages'])}/{draft['nPages']}頁まで書いて "
-             f"非公開の執筆データに保存しました。次の実行で続きから書きます。（AI呼び出し {CALLS['n']} 回）")
+        transient = isinstance(exc, TemporaryAIError)
+        reason = f"AIの一時障害（{exc}）" if transient else "今日の無料枠切れ"
+        note(f"### 未刊行：{reason}で一時停止\n"
+             f"{draft['date']}：{len(draft['pages'])}/{draft['nPages']}頁までの執筆データを保存しました。"
+             f"次回は同じ原稿から再開します。（AI呼び出し {CALLS['n']} 回）")
+        if transient:
+            # In Actions, the following Save step must run before marking the job failed.
+            output = os.environ.get("GITHUB_OUTPUT")
+            if output:
+                with open(output, "a", encoding="utf-8") as f:
+                    f.write("temporary_failure=true\n")
+            else:
+                # Local CLI callers should still receive a nonzero exit status.
+                raise
         return
     rec = publish(draft)
     note(f"### {rec['date']}『{rec['title']}』\n題材: {rec['topic'] or '(自動)'}／AI呼び出し {CALLS['n']} 回\n\n"
