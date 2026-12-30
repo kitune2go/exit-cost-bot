@@ -2,7 +2,7 @@ name: daily-story
 
 # 毎朝 6:37（日本時間）に短編を1本書いて残す。Actions の開始は遅れることがあります。
 # 18:13 は再開便：Gemini 無料枠は 17:00（日本時間、夏は16:00）に回復するので、
-# 朝に枠切れで止まった書きかけがあれば続きを書く。書き終わっていれば AI を呼ばずに終わる。
+# 朝に枠切れ・一時障害で止まった書きかけがあれば続きを書く。書き終わっていれば AI を呼ばずに終わる。
 on:
   schedule:
     - cron: "37 21 * * *"
@@ -36,12 +36,17 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A queued/retried run must read the latest checkpoint and published index.
+          ref: main
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Validate
         run: python -m unittest discover -s story-engine -p 'test_*.py'
       - name: Write today's story
+        id: story
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           STORY_PRIVATE_STATE_TOKEN: ${{ secrets.STORY_PRIVATE_STATE_TOKEN }}
@@ -60,3 +65,8 @@ jobs:
             git pull --rebase
             git push
           fi
+      - name: Report deferred publication
+        if: steps.story.outputs.temporary_failure == 'true'
+        run: |
+          echo "::error::AI temporarily unavailable; checkpoint saved, publication deferred to the next run."
+          exit 1

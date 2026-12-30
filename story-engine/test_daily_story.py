@@ -1,8 +1,10 @@
+import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ["STORY_FAKE"] = "1"
@@ -23,6 +25,91 @@ class ParseJSON(unittest.TestCase):
     def test_daily_quota_detection(self):
         self.assertTrue(ds._is_daily_quota('{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}'))
         self.assertFalse(ds._is_daily_quota('{"quotaId": "GenerateRequestsPerMinutePerProjectPerModel"}'))
+
+
+class TemporaryOutage(unittest.TestCase):
+    def setUp(self):
+        ds.CALLS["n"] = 0
+
+    def test_transient_codes_exhaust_both_models(self):
+        for code in (0, 429, 500, 503):
+            with self.subTest(code=code), patch.object(ds, "FAKE", False), \
+                 patch.dict(os.environ, {"GEMINI_API_KEY": "mock", "GEMINI_MODEL": "gemini-flash-latest"}), \
+                 patch.object(ds.time, "sleep"), patch.object(ds, "_post", return_value=(code, "")) as post:
+                with self.assertRaises(ds.TemporaryAIError):
+                    ds.ask("test")
+                self.assertEqual(post.call_count, 6)
+                self.assertEqual([call.args[2]["model"] for call in post.call_args_list],
+                                 ["gemini-flash-latest"] * 3 + ["gemini-flash-lite-latest"] * 3)
+
+    def test_quota_and_permanent_errors_remain_distinct(self):
+        with patch.object(ds, "FAKE", False), patch.dict(os.environ, {"GEMINI_API_KEY": "mock"}), \
+             patch.object(ds.time, "sleep"), patch.object(ds, "_post") as post:
+            post.return_value = (429, "requests_per_day")
+            with self.assertRaises(ds.QuotaExhausted):
+                ds.ask("test")
+            self.assertEqual(post.call_count, 2)
+            post.reset_mock()
+            post.return_value = (401, "")
+            with self.assertRaises(RuntimeError):
+                ds.ask("test")
+            self.assertEqual(post.call_count, 2)
+
+    def test_recovery_on_fallback(self):
+        success = json.dumps({"choices": [{"message": {"content": '{"ok": true}'}}]})
+        with patch.object(ds, "FAKE", False), patch.dict(os.environ, {"GEMINI_API_KEY": "mock"}), \
+             patch.object(ds.time, "sleep"), patch.object(ds, "_post",
+                side_effect=[(503, "")] * 3 + [(200, success)]) as post:
+            self.assertEqual(ds.ask("test"), {"ok": True})
+            self.assertEqual(post.call_count, 4)
+
+    def test_checkpoint_resume_and_no_duplicate(self):
+        # The real public-repository fallback store, with AI responses mocked.
+        # Exercise failures before page one, during writing, and during review.
+        original_ask = ds.ask
+        for fail_at, expected_pages in ((1, 0), (4, 1), (6, 3)):
+            with self.subTest(fail_at=fail_at), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                store = ds.LocalStore(root / "writer")
+                output = root / "output"
+                summary = root / "summary"
+                date = "2000-01-01"
+                ds.CALLS["n"] = 0
+                def flaky(prompt, temperature=0.85, fake=None):
+                    with patch.object(ds, "FAKE", True):
+                        if ds.CALLS["n"] + 1 == fail_at:
+                            ds.CALLS["n"] += 1
+                            raise ds.TemporaryAIError("gemini-flash-lite-latest: 503")
+                        return original_ask(prompt, temperature, fake)
+                def recovered(prompt, temperature=0.85, fake=None):
+                    with patch.object(ds, "FAKE", True):
+                        return original_ask(prompt, temperature, fake)
+                with patch.multiple(ds, FAKE=False, DATA=root/"data", INDEX=root/"index.json",
+                                    ARCHIVE=root/"archive", STATE=root/"state.json"), \
+                     patch.object(ds, "open_writer_store", return_value=store), \
+                     patch.dict(os.environ, {"STORY_DATE": date, "STORY_PAGES": "3", "STORY_TOPIC": "fixture",
+                             "STORY_FORCE": "", "STORY_CHECK": "1", "STORY_FAKE_QUOTA_AT": "",
+                             "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}):
+                    with patch.object(ds, "ask", side_effect=flaky):
+                        ds.main()
+                    draft = store.get("draft.json")
+                    self.assertEqual(len(draft["pages"]), expected_pages)
+                    self.assertFalse(ds.INDEX.exists())
+                    self.assertFalse((ds.DATA / f"{date}.json").exists())
+                    self.assertIn("temporary_failure=true", output.read_text())
+                    self.assertIn("未刊行", summary.read_text())
+                    with patch.object(ds, "ask", side_effect=recovered) as ask:
+                        ds.main()
+                        self.assertEqual(ask.call_count, 7 - fail_at)
+                        record = ds.load_json(ds.DATA / f"{date}.json", None)
+                        self.assertEqual(len(record["pages"]), 3)
+                        self.assertEqual(record["series"]["episode"], 1)
+                        self.assertEqual([p["text"] for p in record["pages"][:expected_pages]],
+                                         [p["text"] for p in draft["pages"]])
+                        before = ask.call_count
+                        ds.main()
+                        self.assertEqual(ask.call_count, before)
+                        self.assertEqual(len(ds.load_json(ds.INDEX, [])), 1)
 
 
 class Topics(unittest.TestCase):
