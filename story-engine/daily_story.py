@@ -19,6 +19,7 @@ AIの呼び出しは 6頁で9回（聖典1・ビート1・頁6・点検1）。Ge
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -53,7 +54,11 @@ class QuotaExhausted(Exception):
 
 
 class TemporaryAIError(Exception):
-    """一時的な通信・混雑障害が、既定の再試行でも解消しなかった。"""
+    """通信・混雑・不正なAI応答が、既定の再試行でも解消しなかった。"""
+
+
+class InvalidAIResponse(ValueError):
+    """応答の構造が不足している（メッセージは固定の項目名などに限定）。"""
 
 
 def _is_daily_quota(text: str) -> bool:
@@ -74,14 +79,30 @@ def _post(url: str, key: str, body: dict) -> tuple[int, str]:
         return 0, str(e)
 
 
-def ask(prompt: str, temperature: float = 0.85, fake=None) -> dict:
-    """JSON を返させて dict にする。混雑は待って再試行。全モデル失敗時は一時障害と日次枠切れを区別する。"""
+def _response_metadata(payload: dict, choice: dict, content) -> str:
+    """本文・プロンプト・応答の生データ・認証情報はログに出さない。"""
+    reason = choice.get("finish_reason")
+    if reason not in ("stop", "length", "content_filter", "tool_calls", "function_call", None):
+        reason = "other"
+    usage = payload.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    tokens = {k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens")
+              if type(usage.get(k)) is int and usage[k] >= 0}
+    return (f"finish_reason={reason or 'unknown'} chars={len(content) if isinstance(content, str) else 0}"
+            + "".join(f" {k}={v}" for k, v in tokens.items()))
+
+
+def ask(prompt: str, temperature: float = 0.85, fake=None, *, stage="request", validate=None) -> dict:
+    """JSONの解析と段階別検証が通るまで、既存の回数上限内で再試行する。"""
     CALLS["n"] += 1
     if FAKE:
         at = os.environ.get("STORY_FAKE_QUOTA_AT", "")
         if at and CALLS["n"] == int(at):
             raise QuotaExhausted("試運転の枠切れ")
-        return fake() if callable(fake) else (fake or {})
+        result = fake() if callable(fake) else (fake or {})
+        if validate:
+            validate(result)
+        return result
     if os.environ.get("GEMINI_API_KEY", "").strip():
         url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
         key = os.environ["GEMINI_API_KEY"].strip()
@@ -103,15 +124,36 @@ def ask(prompt: str, temperature: float = 0.85, fake=None) -> dict:
             time.sleep(PAUSE)
             code, text = _post(url, key, body)
             if code == 200:
+                meta = "finish_reason=unknown chars=0"
+                detail = "invalid_envelope_or_json"
                 try:
-                    content = json.loads(text)["choices"][0]["message"]["content"] or ""
-                    return parse_json(content)
+                    payload = json.loads(text)
+                    choice = payload["choices"][0]
+                    content = choice["message"]["content"]
+                    meta = _response_metadata(payload, choice, content)
+                    if choice.get("finish_reason") not in (None, "stop"):
+                        raise InvalidAIResponse("unfinished_response")
+                    if not isinstance(content, str):
+                        raise InvalidAIResponse("content_not_text")
+                    result = parse_json(content)
+                    if not isinstance(result, dict):
+                        raise InvalidAIResponse("not_object")
+                    if validate:
+                        validate(result)
+                except InvalidAIResponse as exc:
+                    detail = str(exc)  # 固定の検証項目名・件数のみ
                 except (ValueError, KeyError, IndexError, TypeError):
-                    last = f"{model}: 読めない応答"
-                    print(f"[ai] {last}")
-                    continue
+                    pass  # 生の例外には応答本文が含まれ得るので出力しない
+                else:
+                    print(f"[ai] {model}: 200 stage={stage} attempt={attempt + 1}/3 valid {meta}")
+                    return result
+                last = f"{model}: invalid_response stage={stage} {detail}"
+                print(f"[ai] {last} attempt={attempt + 1}/3 {meta}")
+                if attempt == 2:
+                    temporary.append(last)
+                continue
             last = f"{model}: {code}"
-            print(f"[ai] {last}")
+            print(f"[ai] {last} stage={stage} attempt={attempt + 1}/3")
             if code == 429 and _is_daily_quota(text):
                 exhausted += 1
                 break  # 今日の枠切れ。待っても無駄なので次のモデルへ
@@ -176,6 +218,90 @@ def parse_json(text: str) -> dict:
         except ValueError:
             continue
     raise ValueError("JSONを修復できません: " + text[:200])
+
+
+# ────────────────────────────── 応答の構造検証 ──────────────────────────────
+# 項目名はコード側で固定し、AIが書いた文字列を例外やログに含めない。
+def _require_text(obj, fields):
+    for field in fields:
+        if not isinstance(obj.get(field), str) or not obj[field].strip():
+            raise InvalidAIResponse(f"{field}: required_text")
+
+
+def _require_object(obj, field):
+    value = obj.get(field)
+    if not isinstance(value, dict):
+        raise InvalidAIResponse(f"{field}: required_object")
+    return value
+
+
+def _require_list(obj, field, *, strings=False):
+    value = obj.get(field)
+    if not isinstance(value, list):
+        raise InvalidAIResponse(f"{field}: required_array")
+    if strings and not all(isinstance(v, str) and v.strip() for v in value):
+        raise InvalidAIResponse(f"{field}: expected_text_items")
+    return value
+
+
+def _require_number(obj, field):
+    try:
+        valid = not isinstance(obj.get(field), bool) and math.isfinite(float(obj[field]))
+    except (OverflowError, KeyError, TypeError, ValueError):
+        valid = False
+    if not valid:
+        raise InvalidAIResponse(f"{field}: required_number")
+
+
+def validate_bible(result, serial=False):
+    _require_text(result, ("genre", "themes", "tone", "protagonistHint", "title",
+                           "dramaticQuestion", "styleSample"))
+    _require_text(_require_object(result, "world"), ("setting", "era", "rules"))
+    characters = _require_list(result, "characters")
+    if not characters or not all(isinstance(c, dict) for c in characters):
+        raise InvalidAIResponse("characters: expected_nonempty_objects")
+    for c in characters:
+        _require_text(c, ("name", "role", "want", "need", "flaw", "voice"))
+    if serial:
+        plan = _require_list(result, "serialPlan", strings=True)
+        if not 3 <= len(plan) <= 7:
+            raise InvalidAIResponse("serialPlan: expected_3_to_7_items")
+
+
+def validate_beats(result, n):
+    arc = _require_list(result, "macroArc")
+    if len(arc) != n:
+        raise InvalidAIResponse(f"macroArc: expected={n} actual={len(arc)}")
+    for beat in arc:
+        if not isinstance(beat, dict):
+            raise InvalidAIResponse("macroArc: expected_objects")
+        _require_text(beat, ("beat", "function", "targetEmotion", "eventType"))
+        _require_number(beat, "intensity")  # 頁番号は既存処理で振り直し、強度はclampする
+
+
+def validate_page(result):
+    _require_text(result, ("pageText", "summary"))
+    _require_list(result, "newDiscoveries", strings=True)
+    _require_list(result, "foreshadowPaidOff", strings=True)
+    for flag in _require_list(result, "foreshadowPlanted"):
+        if not isinstance(flag, dict):
+            raise InvalidAIResponse("foreshadowPlanted: expected_objects")
+        _require_text(flag, ("text", "category", "payoffHint"))
+        _require_number(flag, "importance")
+    # styleExcerpt と episodeRecap は既存の任意・要約代替を維持する。
+    for field in ("styleExcerpt", "episodeRecap"):
+        if field in result and not isinstance(result[field], str):
+            raise InvalidAIResponse(f"{field}: expected_text")
+
+
+def validate_review(result):
+    _require_text(result, ("overallAssessment",))
+    for issue in _require_list(result, "issues"):
+        if not isinstance(issue, dict):
+            raise InvalidAIResponse("issues: expected_objects")
+        _require_text(issue, ("severity", "category", "description"))
+        if not all(type(p) is int and p > 0 for p in _require_list(issue, "relatedPages")):
+            raise InvalidAIResponse("relatedPages: expected_page_numbers")
 
 
 # ────────────────────────────── プロンプト ──────────────────────────────
@@ -447,12 +573,11 @@ def advance(d: dict, save=lambda d: None) -> dict:
                        "上記JSONに serialPlan (各回の役割・事件・人物変化・回収予定を示す文字列の配列、3〜7要素) を追加。"
                        "1回目で全体を完結させない。")
             fake = {**FAKE_BIBLE, "serialPlan": ["導入", "展開", "結末"]}
-        d["bible"] = ask(prompt, 0.9, fake=fake)
+        # 検証に成功した応答だけを下書きへ移す。
+        d["bible"] = ask(prompt, 0.9, fake=fake, stage="bible",
+                         validate=lambda r: validate_bible(r, serial=bool(d.get("serialRequested"))))
         if d.get("serialRequested"):
-            plan = d["bible"].get("serialPlan")
-            if not isinstance(plan, list) or not 3 <= len(plan) <= 7 or not all(isinstance(p, str) and p.strip() for p in plan):
-                d["bible"] = None
-                raise RuntimeError("連載構成 serialPlan が不正（3〜7回の文字列が必要）")
+            plan = d["bible"]["serialPlan"]
             d["series"] = {"id": d["date"], "episode": 1, "total": len(plan), "plan": plan,
                            "offset": 0, "pagesPerEpisode": n, "recaps": [], "previousDate": None}
         d["styles"] = [d["bible"]["styleSample"]] if d["bible"].get("styleSample") else []
@@ -465,9 +590,8 @@ def advance(d: dict, save=lambda d: None) -> dict:
             prompt += "\n直前原文: " + d.get("previousTail", "")
             prompt += "\n確定事実: " + json.dumps(d["discoveries"], ensure_ascii=False)
             prompt += "\n伏線: " + json.dumps(d["flags"], ensure_ascii=False)
-        arc = (ask(prompt, 0.7, fake=_fake_beats(n)).get("macroArc") or [])
-        if len(arc) < n:
-            raise RuntimeError(f"ビートが{len(arc)}個しかありません")
+        arc = ask(prompt, 0.7, fake=_fake_beats(n), stage="beats",
+                  validate=lambda r: validate_beats(r, n))["macroArc"]
         d["arc"] = [{**b, "page": i + 1, "intensity": clamp(b.get("intensity"))} for i, b in enumerate(arc[:n])]
         save(d)
     while len(d["pages"]) < n:
@@ -488,10 +612,9 @@ def advance(d: dict, save=lambda d: None) -> dict:
             prompt += f"\n全体通算頁: {global_page}。既存の伏線ID・通算頁を維持する。"
             if i + 1 == n:
                 prompt += "\nJSONに episodeRecap を追加。今回の出来事・人物の状態/知識・時刻と場所・未解決事項を400〜700字で記録する。"
-        r = ask(prompt, 0.9, fake=_fake_page(i + 1))
-        text = (r.get("pageText") or "").strip()
-        if not text:
-            raise RuntimeError(f"{i + 1}頁の本文が空でした")
+        r = ask(prompt, 0.9, fake=_fake_page(i + 1), stage=f"page_{i + 1}",
+                validate=validate_page)
+        text = r["pageText"].strip()
         d["pages"].append({"text": text, "beat": beat})
         d["discoveries"] += [x for x in r.get("newDiscoveries") or [] if isinstance(x, str) and x.strip()]
         for j, f in enumerate(r.get("foreshadowPlanted") or []):
@@ -521,7 +644,8 @@ def advance(d: dict, save=lambda d: None) -> dict:
                 if d["series"]["episode"] < d["series"]["total"]:
                     prompt += "\n後の回で回収予定の伏線を単に未回収だからという理由で欠陥扱いしない。"
             d["consistency"] = ask(prompt, 0.2,
-                                   fake={"issues": [], "overallAssessment": "試運転"})
+                                   fake={"issues": [], "overallAssessment": "試運転"},
+                                   stage="review", validate=validate_review)
         else:
             d["consistency"] = {"issues": [], "overallAssessment": "（点検は省略）"}
         save(d)
@@ -714,3 +838,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

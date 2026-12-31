@@ -1,9 +1,11 @@
 import json
+import io
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from contextlib import ExitStack, redirect_stdout
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -75,15 +77,15 @@ class TemporaryOutage(unittest.TestCase):
                 summary = root / "summary"
                 date = "2000-01-01"
                 ds.CALLS["n"] = 0
-                def flaky(prompt, temperature=0.85, fake=None):
+                def flaky(prompt, temperature=0.85, fake=None, **kwargs):
                     with patch.object(ds, "FAKE", True):
                         if ds.CALLS["n"] + 1 == fail_at:
                             ds.CALLS["n"] += 1
                             raise ds.TemporaryAIError("gemini-flash-lite-latest: 503")
-                        return original_ask(prompt, temperature, fake)
-                def recovered(prompt, temperature=0.85, fake=None):
+                        return original_ask(prompt, temperature, fake, **kwargs)
+                def recovered(prompt, temperature=0.85, fake=None, **kwargs):
                     with patch.object(ds, "FAKE", True):
-                        return original_ask(prompt, temperature, fake)
+                        return original_ask(prompt, temperature, fake, **kwargs)
                 with patch.multiple(ds, FAKE=False, DATA=root/"data", INDEX=root/"index.json",
                                     ARCHIVE=root/"archive", STATE=root/"state.json"), \
                      patch.object(ds, "open_writer_store", return_value=store), \
@@ -110,6 +112,163 @@ class TemporaryOutage(unittest.TestCase):
                         ds.main()
                         self.assertEqual(ask.call_count, before)
                         self.assertEqual(len(ds.load_json(ds.INDEX, [])), 1)
+
+
+def ai_response(value, finish_reason="stop"):
+    return (200, json.dumps({"choices": [{"message": {"content": json.dumps(value, ensure_ascii=False)},
+                                         "finish_reason": finish_reason}],
+                             "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30}}))
+
+
+class InvalidResponses(unittest.TestCase):
+    def setUp(self):
+        ds.CALLS["n"] = 0
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(patch.object(ds, "FAKE", False))
+        self.stack.enter_context(patch.dict(os.environ, {"GEMINI_API_KEY": "mock-key",
+                                                        "GEMINI_MODEL": "gemini-flash-latest"}))
+        self.stack.enter_context(patch.object(ds.time, "sleep"))
+        self.post = self.stack.enter_context(patch.object(ds, "_post"))
+
+    def test_today_failure_then_valid_fallback(self):
+        # Reproduce #38: Flash transport/503 failures followed by a parseable
+        # HTTP 200 with no macroArc; the next Lite attempt must recover.
+        valid = ds._fake_beats(6)
+        self.post.side_effect = [(0, ""), (503, ""), (503, ""), ai_response({}), ai_response(valid)]
+        result = ds.ask("test", stage="beats", validate=lambda r: ds.validate_beats(r, 6))
+        self.assertEqual(result, valid)
+        self.assertEqual(self.post.call_count, 5)
+        self.assertEqual([c.args[2]["model"] for c in self.post.call_args_list],
+                         ["gemini-flash-latest"] * 3 + ["gemini-flash-lite-latest"] * 2)
+
+    def test_malformed_response_exhaustion(self):
+        invalid = [(200, "{broken"), (200, "{}"), ai_response({}),
+                   ai_response({"macroArc": []}), ai_response({"macroArc": "not-array"}),
+                   ai_response({"macroArc": [{}] * 6}),
+                   ai_response(ds._fake_beats(5)), ai_response(ds._fake_beats(7)),
+                   ai_response(ds._fake_beats(6), "length"),
+                   ai_response(ds._fake_beats(6), "content_filter")]
+        for response in invalid:
+            with self.subTest(response=response):
+                self.post.reset_mock()
+                self.post.return_value = response
+                with self.assertRaises(ds.TemporaryAIError):
+                    ds.ask("test", stage="beats", validate=lambda r: ds.validate_beats(r, 6))
+                self.assertEqual(self.post.call_count, 6)
+
+    def test_validators_retry_invalid_data_at_every_stage(self):
+        cases = [
+            ("bible", {**ds.FAKE_BIBLE, "serialPlan": []},
+             {**ds.FAKE_BIBLE, "serialPlan": ["導入", "展開", "結末"]},
+             lambda r: ds.validate_bible(r, serial=True)),
+            ("page_2", {**ds._fake_page(2)(), "pageText": " "}, ds._fake_page(2)(), ds.validate_page),
+            ("page_2", {**ds._fake_page(2)(), "foreshadowPaidOff": 1}, ds._fake_page(2)(), ds.validate_page),
+            ("page_2", {**ds._fake_page(2)(), "summary": None}, ds._fake_page(2)(), ds.validate_page),
+            ("review", {"issues": []}, {"issues": [], "overallAssessment": "OK"}, ds.validate_review),
+        ]
+        for stage, bad, good, validator in cases:
+            with self.subTest(stage=stage, bad=bad):
+                self.post.reset_mock()
+                self.post.side_effect = [ai_response(bad), ai_response(good)]
+                self.assertEqual(ds.ask("test", stage=stage, validate=validator), good)
+                self.assertEqual(self.post.call_count, 2)
+
+    def test_metadata_does_not_log_prompt_or_response(self):
+        marker = "SENSITIVE_UNPUBLISHED_MANUSCRIPT"
+        self.post.side_effect = [ai_response({marker: marker}), ai_response(ds._fake_beats(3))]
+        output = io.StringIO()
+        with redirect_stdout(output):
+            ds.ask(marker, stage="beats", validate=lambda r: ds.validate_beats(r, 3))
+        log = output.getvalue()
+        self.assertNotIn(marker, log)
+        self.assertNotIn("mock-key", log)
+        self.assertIn("invalid_response stage=beats macroArc: required_array", log)
+        self.assertIn("finish_reason=stop", log)
+        self.assertIn("completion_tokens=20", log)
+        self.assertIn("200 stage=beats attempt=2/3 valid", log)
+
+    def test_invalid_data_checkpoint_resume_all_stages(self):
+        bible = {**ds.FAKE_BIBLE, "serialPlan": ["導入", "展開", "結末"]}
+        responses = [bible, ds._fake_beats(3), *[ds._fake_page(i)() for i in (1, 2, 3)],
+                     {"issues": [], "overallAssessment": "OK"}]
+        for fail_at, pages in ((0, 0), (1, 0), (3, 1), (5, 3)):
+            with self.subTest(stage=fail_at), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                store = ds.LocalStore(root / "writer")
+                date = "2000-01-01"
+                output = root / "output"
+                self.post.reset_mock()
+                self.post.side_effect = [ai_response(r) for r in responses[:fail_at]] + [ai_response({})] * 6
+                with patch.multiple(ds, DATA=root/"data", INDEX=root/"index.json",
+                                    ARCHIVE=root/"archive", STATE=root/"state.json"), \
+                     patch.object(ds, "open_writer_store", return_value=store), \
+                     patch.dict(os.environ, {"STORY_DATE": date, "STORY_PAGES": "3", "STORY_TOPIC": "fixture",
+                             "STORY_FORCE": "", "STORY_CHECK": "1", "GITHUB_OUTPUT": str(output),
+                             "GITHUB_STEP_SUMMARY": str(root/"summary")}):
+                    ds.main()
+                    draft = store.get("draft.json")
+                    self.assertEqual(self.post.call_count, fail_at + 6)
+                    self.assertEqual(draft["date"], date)
+                    self.assertEqual(len(draft["pages"]), pages)
+                    if fail_at <= 1:
+                        self.assertIsNone(draft["arc"])
+                    if fail_at == 0:
+                        self.assertIsNone(draft["bible"])
+                    self.assertIsNone(draft["consistency"])
+                    self.assertFalse(ds.INDEX.exists())
+                    self.assertFalse((ds.DATA / f"{date}.json").exists())
+                    self.assertIn("temporary_failure=true", output.read_text())
+                    self.post.reset_mock()
+                    self.post.side_effect = [ai_response(r) for r in responses[fail_at:]]
+                    ds.main()
+                    self.assertEqual(self.post.call_count, len(responses) - fail_at)
+                    record = ds.load_json(ds.DATA / f"{date}.json", {})
+                    self.assertEqual(record["series"]["episode"], 1)
+                    self.assertEqual(len(record["pages"]), 3)
+                    self.assertEqual([p["text"] for p in record["pages"][:pages]],
+                                     [p["text"] for p in draft["pages"]])
+                    ds.main()
+                    self.assertEqual(self.post.call_count, len(responses) - fail_at)
+                    self.assertEqual(len(ds.load_json(ds.INDEX, [])), 1)
+
+    def test_existing_serial_survives_invalid_beats(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            store = ds.LocalStore(root / "writer")
+            first_date, second_date = "2000-01-01", "2000-01-02"
+            with patch.multiple(ds, DATA=root/"data", INDEX=root/"index.json", ARCHIVE=root/"archive",
+                                STATE=root/"state.json", DRAFT=root/"draft.json"), \
+                 patch.object(ds, "open_writer_store", return_value=store), \
+                 patch.dict(os.environ, {"STORY_DATE": second_date, "STORY_PAGES": "3",
+                         "STORY_TOPIC": "", "STORY_FORCE": "", "STORY_CHECK": "1",
+                         "GITHUB_OUTPUT": str(root/"output"), "GITHUB_STEP_SUMMARY": str(root/"summary")}):
+                with patch.object(ds, "FAKE", True):
+                    first = ds.advance(ds.start_serial(first_date, "fixture", "list", 3))
+                ds.PRIVATE = store
+                ds.publish(first)
+                original = (ds.DATA / f"{first_date}.json").read_bytes()
+                self.post.side_effect = [(0, ""), (503, ""), (503, "")] + [ai_response({})] * 3
+                ds.main()
+                saved = store.get("draft.json")
+                self.assertEqual(saved["date"], second_date)
+                self.assertEqual(saved["series"]["episode"], 2)
+                self.assertEqual(saved["series"]["plan"], first["series"]["plan"])
+                self.assertIsNone(saved["arc"])
+                self.assertEqual(saved["pages"], [])
+                self.assertFalse((ds.DATA / f"{second_date}.json").exists())
+                self.assertEqual(len(ds.load_json(ds.INDEX, [])), 1)
+                self.post.reset_mock()
+                self.post.side_effect = [ai_response(r) for r in [
+                    ds._fake_beats(3), *[ds._fake_page(i)() for i in (1, 2, 3)],
+                    {"issues": [], "overallAssessment": "OK"}]]
+                ds.main()
+                second = ds.load_json(ds.DATA / f"{second_date}.json", {})
+                self.assertEqual(second["series"]["episode"], 2)
+                self.assertEqual(second["series"]["offset"], 3)
+                self.assertEqual(self.post.call_count, 5)
+                self.assertEqual((ds.DATA / f"{first_date}.json").read_bytes(), original)
+                self.assertEqual(len(ds.load_json(ds.INDEX, [])), 2)
 
 
 class Topics(unittest.TestCase):
@@ -240,3 +399,4 @@ class SerialRun(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
